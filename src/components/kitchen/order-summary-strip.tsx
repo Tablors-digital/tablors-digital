@@ -1,11 +1,10 @@
 "use client";
 
-import { ClipboardList, Inbox, ChefHat, BellRing, CheckCircle2, type LucideIcon } from "lucide-react";
+import { ClipboardList, Inbox, BellRing, CheckCircle2, type LucideIcon } from "lucide-react";
 import { KITCHEN_STATUSES, KITCHEN_STATUS_META, type KitchenStatus } from "./kitchen-utils";
 
 const ICONS: Record<KitchenStatus, LucideIcon> = {
   new: Inbox,
-  preparing: ChefHat,
   ready: BellRing,
   served: CheckCircle2,
 };
@@ -22,7 +21,7 @@ export function OrderSummaryStrip({
   onSelectFilter: (status: KitchenStatus | "all") => void;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-4">
       <button
         type="button"
         onClick={() => onSelectFilter("all")}

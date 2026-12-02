@@ -2,9 +2,14 @@
 
 import { ClipboardList, StickyNote } from "lucide-react";
 import type { MenuItem, Order, RestaurantTable } from "@/server/modules/demo-store/store";
-import { KITCHEN_STATUS_META, formatElapsed, minutesSince } from "./kitchen-utils";
+import {
+  KITCHEN_STATUS_META,
+  formatElapsed,
+  minutesSince,
+  toKitchenStatus,
+} from "./kitchen-utils";
 import { AvailabilityToggle } from "./availability-toggle";
-import { formatBillNo, formatOrderNo } from "@/lib/order-number";
+import { formatOrderNo } from "@/lib/order-number";
 
 export function OrderDetailsPanel({
   order,
@@ -30,10 +35,15 @@ export function OrderDetailsPanel({
     );
   }
 
-  // Literal check (rather than the isKitchenStatus() guard) so the
-  // narrowing on order.status is unambiguous to the compiler here.
+  // Map any status (including a legacy "preparing") to a kitchen status
+  // so the lookup below is always type-safe.
+  const kitchenStatus = toKitchenStatus(order.status);
   const statusLabel =
-    order.status === "billed" ? "Billed" : KITCHEN_STATUS_META[order.status].title;
+    order.status === "billed"
+      ? "Billed"
+      : kitchenStatus
+        ? KITCHEN_STATUS_META[kitchenStatus].title
+        : order.status;
   const statusAgeMinutes = minutesSince(order.statusUpdatedAt, now);
 
   return (

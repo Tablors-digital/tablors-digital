@@ -8,3 +8,6 @@ out/
 *.lnk
 tsconfig.tsbuildinfo
 ping-db.mjs
+
+.vercel
+.env*
