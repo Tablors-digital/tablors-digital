@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/server/db/client";
-import { bills, payments } from "@/server/db/schema";
+import { bills, payments, restaurantTables } from "@/server/db/schema";
 import type { Bill } from "@/server/modules/demo-store/store";
 import { listPaymentsDb } from "@/server/modules/billing/db-billing";
 import { DEMO_BUSINESS_ID, ensurePotsRuntime, type PotsRuntime } from "@/server/modules/pots/runtime";
@@ -28,19 +28,50 @@ export interface LoyaltyContext {
   bill: unknown;
 }
 
-async function resolveBillRestaurantId(billId: string): Promise<string | null> {
+interface BillMeta {
+  restaurantId: string;
+  orderId: string;
+  tableId: string;
+  totalRupees: number;
+  paymentMethod: Bill["paymentMethod"];
+}
+
+async function resolveBillMeta(billId: string): Promise<BillMeta | null> {
   const [row] = await db
-    .select({ restaurantId: bills.restaurantId })
+    .select({
+      restaurantId: bills.restaurantId,
+      orderId: bills.orderId,
+      tableId: bills.tableId,
+      totalPaise: bills.totalPaise,
+      paymentMethod: bills.paymentMethod,
+    })
     .from(bills)
     .where(eq(bills.id, billId))
     .limit(1);
-  return row?.restaurantId ?? null;
+
+  if (!row) return null;
+  return {
+    restaurantId: row.restaurantId,
+    orderId: row.orderId,
+    tableId: row.tableId,
+    totalRupees: row.totalPaise / 100,
+    paymentMethod: row.paymentMethod,
+  };
+}
+
+async function resolveTableLabel(restaurantId: string, tableId: string): Promise<string> {
+  const [row] = await db
+    .select({ label: restaurantTables.label })
+    .from(restaurantTables)
+    .where(and(eq(restaurantTables.id, tableId), eq(restaurantTables.restaurantId, restaurantId)))
+    .limit(1);
+  return row?.label || tableId;
 }
 
 async function resolveRefundRestaurantId(paymentId: string, billId?: string): Promise<string | null> {
   if (billId) {
-    const fromBill = await resolveBillRestaurantId(billId);
-    if (fromBill) return fromBill;
+    const meta = await resolveBillMeta(billId);
+    if (meta) return meta.restaurantId;
   }
   const [row] = await db
     .select({ restaurantId: payments.restaurantId })
@@ -84,10 +115,34 @@ export async function onBillPaymentConfirmed(
   _loyalty?: LoyaltyContext,
 ): Promise<void> {
   void _loyalty;
-  const restaurantId = await resolveBillRestaurantId(billId);
-  if (!restaurantId) {
+  const meta = await resolveBillMeta(billId);
+  if (!meta) {
     console.error("[pots] could not resolve restaurantId for bill", billId);
     return;
+  }
+
+  const { restaurantId, orderId, tableId, totalRupees } = meta;
+  const effectiveMethod = method ?? meta.paymentMethod ?? "qr";
+
+  try {
+    const tableLabel = await resolveTableLabel(restaurantId, tableId);
+    const formattedAmount = Number.isInteger(totalRupees)
+      ? `₹${totalRupees}`
+      : `₹${totalRupees.toFixed(2)}`;
+
+    await notify(
+      {
+        type: "PAYMENT_RECEIVED",
+        title: `Payment received · Table ${tableLabel}`,
+        message: `${formattedAmount} paid via ${effectiveMethod.toUpperCase()}.`,
+        tableId,
+        orderId,
+        dedupeKey: `payment-received:${billId}`,
+      },
+      restaurantId,
+    );
+  } catch (error) {
+    console.error("[notifications] PAYMENT_RECEIVED failed for bill", billId, error);
   }
 
   try {
@@ -98,6 +153,8 @@ export async function onBillPaymentConfirmed(
           type: "LOYALTY_POINTS_EARNED",
           title: "Loyalty points earned",
           message: `Member ${settled.phoneMasked} earned ${settled.earned} points (balance ${settled.balance}).`,
+          tableId,
+          orderId,
           dedupeKey: `loyalty-earn:${billId}`,
         },
         restaurantId,
@@ -122,7 +179,7 @@ export async function onBillPaymentConfirmed(
       at,
     });
     if (process.env.NODE_ENV !== "production") {
-      console.log(`[pots] business ${businessId} (restaurant ${restaurantId}) bill ${billId} payment ${p.id} (${method}): ${result.outcome}`);
+      console.log(`[pots] business ${businessId} (restaurant ${restaurantId}) bill ${billId} payment ${p.id} (${effectiveMethod}): ${result.outcome}`);
     }
   }
 }

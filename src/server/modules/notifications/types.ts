@@ -1,5 +1,3 @@
-// src/lib/notifications/types.ts
-
 import { z } from "zod";
 
 export type Role =
@@ -106,11 +104,14 @@ const NOTIFICATION_TYPE_KEYS = Object.keys(
 ) as [NotificationType, ...NotificationType[]];
 
 /**
- * Only ORDER_NEW can be created without an authenticated session.
- * This is useful for the customer ordering flow in the demo.
+ * Notification types allowed without an authenticated staff session
+ * (for customer ordering, adding items, calling a waiter, and paying).
  */
 export const PUBLIC_TYPES: readonly NotificationType[] = [
   "ORDER_NEW",
+  "ORDER_ADDED",
+  "WAITER_CALL",
+  "PAYMENT_RECEIVED",
 ];
 
 // Thresholds: move these to per-restaurant settings later

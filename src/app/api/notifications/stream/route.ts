@@ -42,7 +42,10 @@ export async function GET(req: Request) {
       };
 
       const safeEnqueue = (chunk: string): boolean => {
-        if (closed) return false;
+        if (closed || req.signal.aborted) {
+          close();
+          return false;
+        }
         try {
           controller.enqueue(encoder.encode(chunk));
           return true;
@@ -79,7 +82,7 @@ export async function GET(req: Request) {
             safeEnqueue(": ping\n\n");
           }
         } catch (error) {
-          if (!closed) {
+          if (!closed && !req.signal.aborted) {
             console.error("[notifications:stream] poll failed", error);
           }
         }
@@ -99,7 +102,6 @@ export async function GET(req: Request) {
         });
       }
 
-      req.signal.removeEventListener("abort", close);
       close();
     },
     cancel() {
