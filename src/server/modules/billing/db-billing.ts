@@ -533,17 +533,24 @@ export async function recordBillPaymentDb(
       }
 
       const amount = input.amountRupees;
-      if (typeof amount !== "number" || !Number.isInteger(amount)) {
+      if (typeof amount !== "number" || !Number.isFinite(amount)) {
+        return { ok: false, reason: "invalid-amount" };
+      }
+
+      const amountPaise = Math.round(amount * 100);
+      if (Math.abs(amount * 100 - amountPaise) > 1e-6) {
         return { ok: false, reason: "invalid-amount" };
       }
 
       const before = await summaryFor(tx, bill);
+      const remainingPaise = Math.round(before.remainingRupees * 100);
+      const billTotalPaise = Math.round(bill.totalRupees * 100);
 
-      if (bill.totalRupees === 0) {
-        if (amount !== 0) return { ok: false, reason: "invalid-amount" };
+      if (billTotalPaise === 0) {
+        if (amountPaise !== 0) return { ok: false, reason: "invalid-amount" };
       } else {
-        if (amount < 1) return { ok: false, reason: "invalid-amount" };
-        if (amount > before.remainingRupees) {
+        if (amountPaise < 1) return { ok: false, reason: "invalid-amount" };
+        if (amountPaise > remainingPaise) {
           return { ok: false, reason: "overpayment", remainingRupees: before.remainingRupees };
         }
       }
@@ -556,7 +563,7 @@ export async function recordBillPaymentDb(
       const reference = trimmed === "" ? null : trimmed;
 
       if (reference === null) {
-        if (amount > 0 && METHODS_REQUIRING_REFERENCE.includes(method)) {
+        if (amountPaise > 0 && METHODS_REQUIRING_REFERENCE.includes(method)) {
           return { ok: false, reason: "missing-reference" };
         }
       } else {
@@ -579,7 +586,7 @@ export async function recordBillPaymentDb(
         restaurantId,
         billId: bill.id,
         method,
-        amountPaise: amount * 100,
+        amountPaise,
         status: "paid",
         transactionId: reference,
         idempotencyKey,
@@ -588,7 +595,11 @@ export async function recordBillPaymentDb(
       });
 
       const after = await summaryFor(tx, bill);
-      const settled = after.paidRupees >= bill.totalRupees;
+      const paidPaiseAfter = after.payments.reduce(
+        (s, p) => s + Math.round(p.amountRupees * 100),
+        0,
+      );
+      const settled = paidPaiseAfter >= billTotalPaise;
       let finalBill = bill;
 
       if (settled) {

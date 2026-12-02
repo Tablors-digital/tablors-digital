@@ -10,6 +10,7 @@ import { PayoutService, type Payout } from "./payouts";
 import { PayrollService, type PayrollRun } from "./payroll";
 import { Directory, type Employee, type Vendor } from "./directory";
 import type { AllocationRule } from "./rules";
+import { EMPTY_SPLIT, splitToRules, type AllocationSplit } from "./allocation";
 import {
   AlertCenter,
   AuditLog,
@@ -32,6 +33,7 @@ export interface PotsRuntime {
   audit: AuditLog;
   alerts: AlertCenter;
   registry: RuleRegistry;
+  allocation: { split: AllocationSplit };
   payments: PaymentService;
   payouts: PayoutService;
   payroll: PayrollService;
@@ -144,12 +146,14 @@ function buildEmpty(restaurantId: string): PotsRuntime {
   const registry = new RuleRegistry(audit, alerts);
   const pots = createDefaultPots(restaurantId);
   const potIds = pots.map((p) => p.id);
+  const allocation = { split: EMPTY_SPLIT };
   const payments = new PaymentService({
     ledger,
     audit,
     alerts,
     potIds: () => potIds,
-    getRules: (businessId) => registry.forBusiness(businessId),
+    getRules: (businessId) => splitToRules(businessId, allocation.split, pots),
+    potIdByType: (type) => pots.find((p) => p.type === type)?.id,
   });
   const payouts = new PayoutService({ ledger, audit, alerts, potIds: () => potIds });
   return {
@@ -158,6 +162,7 @@ function buildEmpty(restaurantId: string): PotsRuntime {
     audit,
     alerts,
     registry,
+    allocation,
     payments,
     payouts,
     payroll: new PayrollService(payouts),
@@ -239,6 +244,11 @@ async function hydrateFromDb(rt: PotsRuntime): Promise<void> {
     (rt.registry as unknown as { rules: AllocationRule[] }).rules.push(...savedRules);
   }
 
+  const savedAllocation = byId.get("allocation") as AllocationSplit | undefined;
+  if (savedAllocation && typeof savedAllocation === "object" && savedAllocation.bps) {
+    rt.allocation.split = savedAllocation;
+  }
+
   const savedPayouts = byId.get("payouts") as Payout[] | undefined;
   if (Array.isArray(savedPayouts)) {
     const map = (rt.payouts as unknown as { payouts: Map<string, Payout> }).payouts;
@@ -291,6 +301,22 @@ export async function addCustomPot(
     at: new Date(),
   });
   return pot;
+}
+
+export async function saveAllocationSplit(
+  rt: PotsRuntime,
+  bps: Record<string, number>,
+  actorId: string,
+): Promise<AllocationSplit> {
+  const next: AllocationSplit = {
+    bps,
+    version: rt.allocation.split.version + 1,
+    updatedAt: new Date().toISOString(),
+    updatedBy: actorId,
+  };
+  await putDoc(rt.restaurantId, DOC_COLLECTION, "allocation", next);
+  rt.allocation.split = next;
+  return next;
 }
 
 const g = globalThis as unknown as {

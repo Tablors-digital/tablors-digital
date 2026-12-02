@@ -1,13 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { reverseLoyaltyForRefundDb } from "@/server/modules/loyalty-db/db-loyalty";
 import { redirect } from "next/navigation";
 
-import {
-  DEMO_RESTAURANT_ID,
-  getDemoRole,
-} from "@/server/modules/auth/session";
+import { reverseLoyaltyForRefundDb } from "@/server/modules/loyalty-db/db-loyalty";
+import { getDbSession } from "@/server/modules/auth/session";
 import {
   recordBillPaymentDb,
   refundPaymentDb,
@@ -17,9 +14,14 @@ import {
   onBillPaymentConfirmed,
   onPaymentRefunded,
 } from "@/server/modules/financial-pots/payment-hook";
+import { recordAuditLog, runWithTenantScope } from "@/server/modules/tenant/context";
 
-async function isOwner(): Promise<boolean> {
-  return (await getDemoRole()) === "owner";
+async function requireOwnerSession() {
+  const session = await getDbSession();
+  if (!session || session.role !== "owner" || !session.restaurantId) {
+    return null;
+  }
+  return session;
 }
 
 function revalidatePaymentSurfaces(): void {
@@ -48,50 +50,6 @@ function readNumber(formData: FormData, key: string): number | null {
 
   const value = Number(raw);
   return Number.isFinite(value) ? value : null;
-}
-
-/**
- * Table name for the notification, e.g. "Table 03".
- * Reads tableLabel / tableName / tableId from the bill when present
- * ("t03" and "03" both become "Table 03").
- */
-function tableText(bill: object): string | null {
-  const b = bill as {
-    tableLabel?: unknown;
-    tableName?: unknown;
-    tableId?: unknown;
-  };
-
-  const raw = [b.tableLabel, b.tableName, b.tableId].find(
-    (value) => typeof value === "string" && value.trim() !== "",
-  ) as string | undefined;
-
-  if (!raw) return null;
-
-  const text = raw.trim();
-
-  if (/^table\b/i.test(text)) return text;
-
-  const digits = text.match(/^t?0*(\d+)$/i);
-
-  return digits
-    ? `Table ${digits[1].padStart(2, "0")}`
-    : `Table ${text}`;
-}
-
-/** Payment date and time, e.g. "14 Oct 2026, 5:19 PM" (India time). */
-function paymentDateTime(date: Date): string {
-  return date
-    .toLocaleString("en-IN", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-      timeZone: "Asia/Kolkata",
-    })
-    .replace(/\b(am|pm)\b/i, (m) => m.toUpperCase());
 }
 
 function paymentFailureCode(reason: string): string {
@@ -137,7 +95,8 @@ function refundFailureCode(reason: string): string {
 export async function recordPaymentAction(
   formData: FormData,
 ): Promise<void> {
-  if (!(await isOwner())) return back("forbidden");
+  const session = await requireOwnerSession();
+  if (!session) return back("forbidden");
 
   const billId = readText(formData, "billId");
   if (!billId) return back("invalid");
@@ -151,15 +110,20 @@ export async function recordPaymentAction(
   const amount = readNumber(formData, "amountRupees");
   if (amount === null) return back("invalid-amount", billId);
 
+  const restaurantId = session.restaurantId;
   let result;
 
   try {
-    result = await recordBillPaymentDb(DEMO_RESTAURANT_ID, billId, {
-      method,
-      amountRupees: amount,
-      transactionId: formData.get("transactionId"),
-      idempotencyKey: formData.get("idempotencyKey"),
-    });
+    result = await runWithTenantScope(
+      { restaurantId, actorUserId: session.userId, actorRole: session.role },
+      () =>
+        recordBillPaymentDb(restaurantId, billId, {
+          method,
+          amountRupees: amount,
+          transactionId: formData.get("transactionId"),
+          idempotencyKey: formData.get("idempotencyKey"),
+        }),
+    );
   } catch (err) {
     console.error("recordPaymentAction failed", err);
     return back("invalid", billId);
@@ -171,17 +135,23 @@ export async function recordPaymentAction(
     return back(paymentFailureCode(result.reason), billId);
   }
 
-  if (result.settled) {
-    const table = tableText(result.bill);
-    const paidAt = paymentDateTime(new Date());
+  await recordAuditLog({
+    restaurantId,
+    actorUserId: session.userId ?? null,
+    actorRole: session.role,
+    action: "payment.recorded",
+    targetType: "bill",
+    targetId: billId,
+    metadata: { method, amountRupees: amount, settled: result.settled },
+  });
 
-    void table;
-    void paidAt;
+  if (result.settled) {
     await notifyPaymentReceived({
       tableId: result.bill.tableId,
       orderId: result.bill.orderId,
       billId: result.bill.id,
       amountRupees: result.bill.totalRupees,
+      restaurantId,
     });
   }
 
@@ -206,7 +176,8 @@ export async function recordPaymentAction(
 export async function refundPaymentAction(
   formData: FormData,
 ): Promise<void> {
-  if (!(await isOwner())) return back("forbidden");
+  const session = await requireOwnerSession();
+  if (!session) return back("forbidden");
 
   const paymentId = readText(formData, "paymentId");
   if (!paymentId) return back("invalid");
@@ -215,10 +186,14 @@ export async function refundPaymentAction(
   if (amount === null) return back("refund-invalid-amount");
 
   const reason = readText(formData, "reason");
+  const restaurantId = session.restaurantId;
   let result;
 
   try {
-    result = await refundPaymentDb(DEMO_RESTAURANT_ID, paymentId, amount, reason);
+    result = await runWithTenantScope(
+      { restaurantId, actorUserId: session.userId, actorRole: session.role },
+      () => refundPaymentDb(restaurantId, paymentId, amount, reason),
+    );
   } catch (err) {
     console.error("refundPaymentAction failed", err);
     return back("invalid");
@@ -230,18 +205,30 @@ export async function refundPaymentAction(
     return back(refundFailureCode(result.reason));
   }
 
+  await recordAuditLog({
+    restaurantId,
+    actorUserId: session.userId ?? null,
+    actorRole: session.role,
+    action: "payment.refunded",
+    targetType: "payment",
+    targetId: paymentId,
+    metadata: { amountRupees: amount, reason },
+  });
+
   try {
-    await reverseLoyaltyForRefundDb(DEMO_RESTAURANT_ID, result.refund.billId);
+    await reverseLoyaltyForRefundDb(restaurantId, result.refund.billId);
   } catch (error) {
     console.error("Loyalty reversal failed for payment", paymentId, error);
   }
 
   try {
-    onPaymentRefunded({
+    await onPaymentRefunded({
       refundId: result.refund.id,
       paymentId,
+      billId: result.refund.billId,
       amountRupees: result.refund.amountRupees,
       reason: result.refund.reason,
+      actorId: session.userId ?? "owner",
       stepUpVerified: true,
     });
   } catch (error) {

@@ -1,18 +1,20 @@
 import Link from "next/link";
 import {
   Activity, Banknote, Box, Coins, Landmark, Package, Percent, PiggyBank, Receipt, RefreshCw, SlidersHorizontal,
-  ShieldCheck, Truck, Users, Wallet, Wrench, ListChecks, FileText, type LucideIcon,
+  ShieldCheck, Truck, TriangleAlert, Users, Wallet, Wrench, ListChecks, FileText, type LucideIcon,
 } from "lucide-react";
 import { DEMO_BUSINESS_ID as B, ensurePotsRuntime } from "@/server/modules/pots/runtime";
 import { formatINR } from "@/server/modules/pots/money";
 import { STATUS_LABEL } from "@/server/modules/pots/views";
-import { buildOverviewAnalytics, parseRange, type Direction } from "@/server/modules/pots/analytics";
+import { buildOverviewAnalytics, parseCustomRange, type Direction } from "@/server/modules/pots/analytics";
 import { AreaChart, DonutChart } from "@/components/pots/charts";
 import { LiquidGlassPot } from "@/components/pots/LiquidGlassPot";
-import { SandTimer } from "@/components/pots/sand-timer";
 import { gstCycle, growthDirection } from "@/components/pots/cycles";
 import { TONE, fmtRange, potColour } from "@/components/pots/tones";
-import { HistoryNotice, KpiCard, Panel, PageHero, ProgressBar, QuickAction, RangeTabs, TrendBadge, TrendCaption } from "./_components/premium";
+import { sweepUnallocatedAction } from "@/server/modules/pots/allocation-actions";
+import { HistoryNotice, Panel, ProgressBar, QuickAction, TrendBadge, TrendCaption } from "./_components/premium";
+import { DateRangeFilter, GstStrip, PotsHeader, Stat, StatStrip } from "./_components/overview-top";
+import { Notice } from "./_components/ui";
 
 export const dynamic = "force-dynamic";
 
@@ -23,11 +25,24 @@ const ICON: Record<string, LucideIcon> = {
   SUBSCRIPTIONS: RefreshCw, SERVICE_CHARGES: Percent, OWNER_PROFIT: Wallet,
 };
 const STATUS_TONE = { NO_RULE: "#9ca3af", COLLECTING: "var(--color-radium-500)", TARGET_MET: "var(--color-info)" } as const;
+function sweepMessage(code?: string): string | undefined {
+  if (!code?.startsWith("sweep")) return undefined;
+  if (code.startsWith("sweep-ok:")) return `Done. ${formatINR(Number(code.slice(9)) || 0)} moved into your pots.`;
+  const m: Record<string, string> = {
+    "sweep-nothing": "error:Nothing left to move.",
+    "sweep-no-split": "error:Save your split first, then move the leftover.",
+    "sweep-forbidden": "error:Only the owner can do this.",
+    "sweep-pin": "error:Enter your Pots PIN again, then retry.",
+    "sweep-failed": "error:Could not move the money. Nothing was changed.",
+  };
+  return m[code];
+}
 const DIR_WORD: Record<Direction, string> = { up: "Balance increasing", down: "Balance decreasing", flat: "Balance unchanged", none: "No history yet" };
 
-export default async function FinancialPotsPage({ searchParams }: { searchParams: Promise<{ range?: string }> }) {
-  const { range: r } = await searchParams;
-  const range = parseRange(r);
+export default async function FinancialPotsPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; notice?: string }> }) {
+  const { from, to, notice } = await searchParams;
+  const custom = parseCustomRange(from, to);
+  const range = custom?.ok ? custom.range : "30d";
   const rt = await ensurePotsRuntime();
   const o = buildOverviewAnalytics(rt, range);
   const { dash } = o;
@@ -42,41 +57,52 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
   const salary = rt.pots.find((p) => p.type === "SALARY");
   const nowMs = currentTimestamp();
   const gc = gstCycle(nowMs);
+  const maxDate = new Date(nowMs + 330 * 60_000).toISOString().slice(0, 10); // today in IST
+
+  const splitSaved = Object.keys(rt.allocation.split.bps).length > 0;
+  const allocPct = t.totalSettledBalance > 0 ? Math.round((t.allocatedToPots * 1000) / t.totalSettledBalance) / 10 : null;
 
   return (
     <div className="space-y-5 sm:space-y-6">
-      <PageHero eyebrow="Financial Pots" title="Business Pots" sub="Virtual ledger allocations of your settled sales — not separate bank accounts. Every figure and graph below is read from the ledger.">
-        <RangeTabs base="/owner/pots" current={range} />
-      </PageHero>
+      {/* Header: title, plain sentence, and the range filter with a label so it is clear what it controls */}
+      <PotsHeader reconciled={dash.reconciliation.ok}>
+        <DateRangeFilter action="/owner/pots" customActive={!!custom?.ok} from={from} to={to} maxDate={maxDate}
+          activeLabel={custom?.ok ? fmtRange(custom.range.from, custom.range.to) : undefined}
+          error={custom && !custom.ok ? custom.error : undefined} />
+      </PotsHeader>
 
-      {/* KPIs */}
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-        <KpiCard label="Total settled balance" value={formatINR(t.totalSettledBalance)} icon={Landmark} accent="gold" hint="Pots + unallocated" />
-        <KpiCard label="Collected today" value={formatINR(t.collectedToday)} icon={Banknote} accent="green"
-          delta={todayDelta.pct !== null ? <span className="mb-1 block"><TrendBadge direction={todayDelta.pct > 0 ? "up" : todayDelta.pct < 0 ? "down" : "flat"} pct={todayDelta.pct} compact /> <span className="text-zinc-600">vs yesterday</span></span> : undefined}
-          hint={todayDelta.pct === null ? "No sales yesterday to compare" : undefined} />
-        <KpiCard label="Allocated to pots" value={formatINR(t.allocatedToPots)} icon={PiggyBank} accent="blue" hint={t.totalSettledBalance > 0 ? `${Math.round((t.allocatedToPots * 1000) / t.totalSettledBalance) / 10}% of settled balance` : "Nothing settled yet"} />
-        <KpiCard label="Unallocated" value={formatINR(t.unallocated)} icon={Coins} accent="neutral" hint={t.unallocated > 0 ? <Link href="/owner/pots/rules" className="underline decoration-zinc-700 hover:text-zinc-300">Set a rule to allocate</Link> : "All settled money is in a pot"} />
-      </div>
+      <Notice code={sweepMessage(notice)} />
 
-      <SandTimer
-        title="Next GST filing"
-        startMs={gc.startMs}
-        endMs={gc.endMs}
-        nowMs={nowMs}
-        caption={`GSTR-3B for ${gc.period} · due on the 20th (indicative)`}
-      />
-
-      <p className={`text-xs ${dash.reconciliation.ok ? "text-zinc-500" : "text-red-400"}`}>
-        {dash.reconciliation.ok ? "✓ Ledger reconciled: pots + unallocated = settled balance." : "Reconciliation mismatch — review the ledger before trusting these figures."}
-      </p>
-
-      {!dash.hasAnyRule && (
-        <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/50 p-4 text-sm text-zinc-400">
-          No allocation rules are configured yet, so settled payments stay <span className="text-zinc-200">unallocated</span>. Set your own rules on the{" "}
-          <Link href="/owner/pots/rules" className="underline" style={{ color: "var(--color-radium-500)" }}>Rules</Link> screen.
+      {!dash.reconciliation.ok && (
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-900/60 bg-red-950/20 px-4 py-2.5 text-xs text-red-300">
+          <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          Reconciliation mismatch — review the ledger before trusting these figures.
         </div>
       )}
+
+      {/* Four numbers, one panel, plain language */}
+      <StatStrip>
+        <Stat label="Money you have" value={formatINR(t.totalSettledBalance)} icon={Landmark} accent="gold" note="Pots + not yet in a pot" />
+        <Stat label="Collected today" value={formatINR(t.collectedToday)} icon={Banknote} accent="green"
+          note={todayDelta.pct !== null
+            ? <span><TrendBadge direction={todayDelta.pct > 0 ? "up" : todayDelta.pct < 0 ? "down" : "flat"} pct={todayDelta.pct} compact /> <span className="text-zinc-600">vs yesterday</span></span>
+            : t.collectedToday === 0 ? "No sales yet today" : undefined} />
+        <Stat label="Set aside in pots" value={formatINR(t.allocatedToPots)} icon={PiggyBank} accent="blue"
+          note={allocPct !== null ? `${allocPct}% of your money` : "Nothing settled yet"} />
+        <Stat label="Not in a pot yet" value={formatINR(t.unallocated)} icon={Coins} accent="neutral"
+          note={t.unallocated <= 0
+            ? "Everything is in a pot"
+            : splitSaved
+              ? "Left over from before your split. Move it into your pots with one click."
+              : <>New sales go to <span className="text-zinc-300">Owner Profit</span> until you set a split.</>}
+          action={t.unallocated > 0 || !splitSaved
+            ? { href: "/owner/pots/allocation", label: splitSaved ? "Edit split" : "Set your split" }
+            : undefined}
+          formAction={splitSaved && t.unallocated > 0 ? { run: sweepUnallocatedAction, label: "Move to pots" } : undefined} />
+      </StatStrip>
+
+      {/* Slim GST reminder */}
+      <GstStrip startMs={gc.startMs} endMs={gc.endMs} nowMs={nowMs} period={gc.period} />
 
       {/* Donut + collection trend */}
       <div className="grid gap-4 lg:grid-cols-5 sm:gap-5">
@@ -152,7 +178,7 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
       <div className="grid gap-4 lg:grid-cols-3 sm:gap-5">
         <Panel title="Quick actions" subtitle="Jump straight to the work" className="lg:col-span-2">
           <div className="grid gap-2.5 sm:grid-cols-2">
-            <QuickAction href="/owner/pots/rules" icon={SlidersHorizontal} title="Allocation rules" desc="Decide how sales are split" accent="gold" />
+            <QuickAction href="/owner/pots/allocation" icon={SlidersHorizontal} title="Allocation" desc="Set how sales are split" accent="gold" />
             <QuickAction href="/owner/pots/gst" icon={Receipt} title="GST reserve" desc={gst ? `${formatINR(rt.ledger.potBalance(B, gst.id))} reserved` : "Tax reserve"} accent="gold" />
             <QuickAction href="/owner/pots/salary" icon={Users} title="Run payroll" desc={salary ? "Draft, approve and pay salaries" : "Salaries"} accent="green" />
             <QuickAction href="/owner/pots/suppliers" icon={Truck} title="Pay a supplier" desc="Invoice-based payouts" accent="blue" />

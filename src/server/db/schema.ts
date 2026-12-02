@@ -30,6 +30,9 @@ export const userRole = pgEnum("user_role", [
   "manager",
   "cashier",
   "kitchen",
+  // Added by scripts/sql/004 + migration 0007 (idempotent ADD VALUE).
+  "waiter",
+  "super_admin",
 ]);
 
 export const tableStatus = pgEnum("table_status", [
@@ -64,21 +67,43 @@ export const paymentStatus = pgEnum("payment_status", [
 
 export const deviceStatus = pgEnum("device_status", ["online", "offline"]);
 
-export const restaurants = pgTable("restaurants", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  ownerName: text("owner_name"),
-  phone: text("phone"),
-  email: text("email"),
-  city: text("city"),
-  timezone: text("timezone").notNull().default("Asia/Kolkata"),
-  createdAt: timestamp("created_at", { withTimezone: true })
-    .defaultNow()
-    .notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true })
-    .defaultNow()
-    .notNull(),
-}).enableRLS();
+/**
+ * PATCH for src/server/db/schema.ts — replace ONLY the `restaurants` table
+ * definition with this one. Everything else in schema.ts stays as it is.
+ *
+ * New columns: address, plan, active, devicesNeeded, deletedAt (soft delete).
+ */
+export const restaurants = pgTable(
+  "restaurants",
+  {
+    id: text("id").primaryKey(),
+    code: text("code"),
+    name: text("name").notNull(),
+    ownerName: text("owner_name"),
+    phone: text("phone"),
+    email: text("email"),
+    city: text("city"),
+    address: text("address"),
+    timezone: text("timezone").notNull().default("Asia/Kolkata"),
+    /** starter | growth | pro | enterprise (CHECK constraint in scripts/sql/005). */
+    plan: text("plan").notNull().default("starter"),
+    /** Inactive restaurants cannot sign in; their data is untouched. */
+    active: boolean("active").notNull().default(true),
+    devicesNeeded: integer("devices_needed").notNull().default(0),
+    /** Soft delete: set = in the Bin. Rows are never removed, so FKs and history stay intact. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    index("restaurants_deleted_idx").on(t.deletedAt),
+    index("restaurants_plan_idx").on(t.plan),
+  ],
+).enableRLS();
 
 export const users = pgTable(
   "users",
@@ -88,6 +113,11 @@ export const users = pgTable(
     role: userRole("role").notNull(),
     name: text("name").notNull(),
     email: text("email").notNull(),
+    /**
+     * Sign-in name for restaurant accounts created by the platform admin.
+     * Stored as typed (e.g. "Niharika"); matched case-insensitively via lower(username). NULL for legacy / super-admin users (they sign in by email).
+     */
+    username: text("username"),
     passwordHash: text("password_hash"),
     pinHash: text("pin_hash"),
     failedAttempts: integer("failed_attempts").notNull().default(0),
@@ -102,7 +132,32 @@ export const users = pgTable(
   },
   (t) => [
     uniqueIndex("users_email_unique").on(t.email),
+    uniqueIndex("users_username_unique")
+      .on(sql`lower(${t.username})`)
+      .where(sql`${t.username} IS NOT NULL`),
     index("users_restaurant_idx").on(t.restaurantId),
+  ],
+).enableRLS();
+
+/**
+ * Single-use password-reset tokens. Only the SHA-256 of the emailed token is
+ * stored, so a database leak cannot be used to take over accounts.
+ */
+export const passwordResetTokens = pgTable(
+  "password_reset_tokens",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    tokenHash: text("token_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    uniqueIndex("password_reset_tokens_hash_unique").on(t.tokenHash),
+    index("password_reset_tokens_user_idx").on(t.userId, t.createdAt),
   ],
 ).enableRLS();
 
@@ -498,10 +553,10 @@ export const leads = pgTable(
     restaurantName: text("restaurant_name").notNull(),
     ownerName: text("owner_name").notNull(),
     phone: text("phone").notNull(),
-    email: text("email").notNull(),
-    city: text("city").notNull(),
+    email: text("email"),
+    city: text("city"),
     tableCount: integer("table_count").notNull(),
-    restaurantType: text("restaurant_type").notNull(),
+    restaurantType: text("restaurant_type"),
     receivedAt: timestamp("received_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -509,7 +564,6 @@ export const leads = pgTable(
   (t) => [index("leads_received_idx").on(t.receivedAt)],
 ).enableRLS();
 
-// Existing notification schema retained.
 export const notifPriority = pgEnum("notif_priority", [
   "low",
   "medium",
@@ -561,12 +615,6 @@ export const notificationPrefs = pgTable("notification_prefs", {
   quietEnd: text("quiet_end"),
 }).enableRLS();
 
-/**
- * Generic per-restaurant JSON documents for the smaller modules
- * (settings, staff, leave, subscription, support tickets, offers,
- * loyalty, feedback). One row per document; collection names the module.
- * Additive table: nothing existing is altered by it.
- */
 export const appDocuments = pgTable(
   "app_documents",
   {
@@ -587,22 +635,13 @@ export const appDocuments = pgTable(
   ],
 ).enableRLS();
 
-/**
- * Staff attendance: one row per person per working day.
- * - `workDate` is the (Asia/Kolkata) day the shift STARTED, so overnight shifts
- *   stay on the day they began and may be checked out after midnight.
- * - staff_attendance_day_unique stops a day being recorded twice.
- * - staff_attendance_one_open_unique allows at most one open shift per person,
- *   which makes check-in atomic even under concurrent requests.
- * - workedMinutes is stored at check-out (null while the shift is open).
- */
 export const staffAttendance = pgTable(
   "staff_attendance",
   {
-    id: text("id").primaryKey(), // `${staffId}:${workDate}`
+    id: text("id").primaryKey(),
     restaurantId: text("restaurant_id").notNull(),
     staffId: text("staff_id").notNull(),
-    workDate: text("work_date").notNull(), // yyyy-mm-dd
+    workDate: text("work_date").notNull(),
     checkInAt: timestamp("check_in_at", { withTimezone: true }),
     checkOutAt: timestamp("check_out_at", { withTimezone: true }),
     workedMinutes: integer("worked_minutes"),
@@ -626,10 +665,6 @@ export const staffAttendance = pgTable(
     index("staff_attendance_period_idx").on(t.restaurantId, t.workDate),
   ],
 ).enableRLS();
-
-// ---------------------------------------------------------------------------
-// Loyalty points (separate ledger from money/Pots). See docs/loyalty.md.
-// ---------------------------------------------------------------------------
 
 export const loyaltySettings = pgTable("loyalty_settings", {
   restaurantId: text("restaurant_id").primaryKey(),
@@ -655,7 +690,7 @@ export const loyaltyCustomers = pgTable(
     status: text("status").notNull().default("active"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [uniqueIndex("loyalty_customers_phone_unique").on(t.restaurantId, t.phone)]
+  (t) => [uniqueIndex("loyalty_customers_phone_unique").on(t.restaurantId, t.phone)],
 );
 
 export const loyaltyRewards = pgTable(
@@ -676,17 +711,15 @@ export const loyaltyRewards = pgTable(
     validTo: timestamp("valid_to", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [index("loyalty_rewards_restaurant_idx").on(t.restaurantId)]
+  (t) => [index("loyalty_rewards_restaurant_idx").on(t.restaurantId)],
 );
 
-/** Append-only. Balance = SUM(points). Never updated or deleted. */
 export const loyaltyTransactions = pgTable(
   "loyalty_transactions",
   {
     id: text("id").primaryKey(),
     restaurantId: text("restaurant_id").notNull(),
     customerId: text("customer_id").notNull(),
-    /** EARN | REDEEM | REFUND_REVERSAL | EXPIRE | ADJUST */
     type: text("type").notNull(),
     points: integer("points").notNull(),
     sourceId: text("source_id"),
@@ -699,7 +732,7 @@ export const loyaltyTransactions = pgTable(
   (t) => [
     uniqueIndex("loyalty_tx_idempotency_unique").on(t.restaurantId, t.idempotencyKey),
     index("loyalty_tx_customer_idx").on(t.customerId, t.createdAt),
-  ]
+  ],
 );
 
 export const loyaltyRedemptions = pgTable(
@@ -712,7 +745,6 @@ export const loyaltyRedemptions = pgTable(
     billId: text("bill_id").notNull(),
     points: integer("points").notNull(),
     discountPaise: integer("discount_paise").notNull().default(0),
-    /** held | committed | cancelled */
     status: text("status").notNull().default("held"),
     code: text("code").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -724,7 +756,7 @@ export const loyaltyRedemptions = pgTable(
     uniqueIndex("loyalty_redemptions_active_bill_unique")
       .on(t.billId)
       .where(sql`${t.status} IN ('held','committed')`),
-  ]
+  ],
 );
 
 export const loyaltyBillLinks = pgTable("loyalty_bill_links", {
@@ -761,7 +793,7 @@ export const pots = pgTable(
   {
     id: text("id").primaryKey(),
     businessId: text("business_id").notNull(),
-    type: text("type").notNull(), // GST | SALARY | INVENTORY | ... | CUSTOM
+    type: text("type").notNull(),
     name: text("name").notNull(),
     targetPaise: bigint("target_paise", { mode: "number" }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
@@ -797,7 +829,7 @@ export const ledgerEntries = pgTable(
     businessId: text("business_id").notNull(),
     journalId: text("journal_id").notNull(),
     account: text("account").notNull(),
-    amountPaise: bigint("amount_paise", { mode: "number" }).notNull(), // signed
+    amountPaise: bigint("amount_paise", { mode: "number" }).notNull(),
     sourceType: text("source_type").notNull(),
     sourceId: text("source_id").notNull(),
     ruleId: text("rule_id"),
@@ -812,7 +844,6 @@ export const ledgerEntries = pgTable(
   ],
 ).enableRLS();
 
-/** Cache + lock target. Always equals SUM(ledger_entries) per account. */
 export const ledgerBalances = pgTable(
   "ledger_balances",
   {
@@ -823,3 +854,58 @@ export const ledgerBalances = pgTable(
   },
   (t) => [primaryKey({ columns: [t.businessId, t.account] })],
 ).enableRLS();
+
+export const staffInvites = pgTable("staff_invites", {
+  id: text("id").primaryKey(),
+  restaurantId: text("restaurant_id").notNull(),
+  codeHash: text("code_hash").notNull(),
+  role: userRole("role").notNull().default("kitchen"),
+  email: text("email"),
+  createdByUserId: text("created_by_user_id"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+  usedByUserId: text("used_by_user_id"),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+}).enableRLS();
+
+export const devicePairingCodes = pgTable("device_pairing_codes", {
+  id: text("id").primaryKey(),
+  restaurantId: text("restaurant_id").notNull(),
+  tableId: text("table_id").notNull(),
+  code: text("code").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedAt: timestamp("used_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+}).enableRLS();
+
+export const deviceTokens = pgTable("device_tokens", {
+  id: text("id").primaryKey(),
+  restaurantId: text("restaurant_id").notNull(),
+  tableId: text("table_id").notNull(),
+  deviceId: text("device_id"),
+  tokenHash: text("token_hash").notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+}).enableRLS();
+
+export const auditLogs = pgTable("audit_logs", {
+  id: text("id").primaryKey(),
+  restaurantId: text("restaurant_id"),
+  actorUserId: text("actor_user_id"),
+  actorRole: text("actor_role"),
+  action: text("action").notNull(),
+  targetType: text("target_type"),
+  targetId: text("target_id"),
+  outcome: text("outcome").notNull().default("allow"),
+  metadata: text("metadata"),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+}).enableRLS();

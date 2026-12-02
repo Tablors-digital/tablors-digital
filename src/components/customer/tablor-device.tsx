@@ -182,49 +182,41 @@ export function TablorDevice({
   const ensureLoyalty = useRef<() => void>(() => {});
   const loyaltyLoading = useRef(false);
 
-  const refresh = useCallback(async () => {
-    const seq = ++reqSeq.current;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8_000);
-    try {
-      const res = await fetch(`/api/customer/${encodeURIComponent(tableId)}/state`, {
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(String(res.status));
-      const next = (await res.json()) as CustomerSnapshot;
-      failures.current = 0;
-      setOffline(false);
-      if (seq !== reqSeq.current || mutating.current) return;
-      setSnap(next);
-      const nextTotal = next.bill?.total ?? null;
-      const prevTotal = lastBillTotal.current;
-      lastBillTotal.current = nextTotal;
-      if (prevTotal !== null && nextTotal !== null && prevTotal !== nextTotal) {
-        onBillChanged.current();
-      }
-      ensureLoyalty.current();
-      // Payment finished on the server: close the bill / QR panels and reset
-      // loyalty entry so nothing stale reappears on the next order.
-      if (next.paid) {
-        setBillOpen(false);
-        setQrOpen(false);
-        setLoyaltyState(null);
-        setBillPhone("");
-        setBillRedeem("");
-      }
-      if (next.menuVersion !== knownMenuVersion.current) {
-        knownMenuVersion.current = next.menuVersion;
-        router.refresh(); // owner changed the menu: re-read it once
-      }
-    } catch {
-      failures.current += 1;
-      if (failures.current >= 3) setOffline(true);
-    } finally {
-      clearTimeout(timeout);
+const refresh = useCallback(async () => {
+  const seq = ++reqSeq.current;
+  try {
+    const res = await fetch(`/api/customer/${encodeURIComponent(tableId)}/state`, {
+      cache: "no-store",
+    });
+    if (!res.ok) throw new Error(String(res.status));
+    const next = (await res.json()) as CustomerSnapshot;
+    failures.current = 0;
+    setOffline(false);
+    if (seq !== reqSeq.current || mutating.current) return;
+    setSnap(next);
+    const nextTotal = next.bill?.total ?? null;
+    const prevTotal = lastBillTotal.current;
+    lastBillTotal.current = nextTotal;
+    if (prevTotal !== null && nextTotal !== null && prevTotal !== nextTotal) {
+      onBillChanged.current();
     }
-  }, [tableId, router]);
-
+    ensureLoyalty.current();
+    if (next.paid) {
+      setBillOpen(false);
+      setQrOpen(false);
+      setLoyaltyState(null);
+      setBillPhone("");
+      setBillRedeem("");
+    }
+    if (next.menuVersion !== knownMenuVersion.current) {
+      knownMenuVersion.current = next.menuVersion;
+      router.refresh();
+    }
+  } catch {
+    failures.current += 1;
+    if (failures.current >= 3) setOffline(true);
+  }
+}, [tableId, router]);
   useEffect(() => {
     const tick = setInterval(() => {
       if (document.visibilityState === "visible") void refresh();

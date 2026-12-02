@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { useFormStatus } from "react-dom";
 import { TablorLogo } from "@/components/brand/tablor-logo";
@@ -40,6 +41,9 @@ export default function LoginPage() {
               name="username"
               type="text"
               required
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
               className="mt-1.5 w-full rounded-[var(--radius-brand)] border border-[var(--color-border)] bg-[var(--color-surface-0)] px-4 py-2.5 text-sm text-[var(--color-text-primary)] outline-none focus-visible:border-[var(--color-gold-500)]"
             />
           </div>
@@ -91,6 +95,12 @@ export default function LoginPage() {
           )}
 
           <SubmitButton />
+
+          <div className="text-center">
+            <Link href="/forgot-password" className="text-sm text-[var(--color-text-secondary)] underline-offset-2 hover:underline">
+              Forgot password?
+            </Link>
+          </div>
         </form>
       </div>
     </div>

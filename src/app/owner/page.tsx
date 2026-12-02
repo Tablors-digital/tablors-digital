@@ -1,5 +1,7 @@
 import { Suspense } from "react";
 import { requirePermission } from "@/server/modules/auth/session";
+import { getKitchenAccount } from "@/server/modules/owner/kitchen-account";
+import KitchenAccountCard from "./kitchen-account-card";
 import { getSettings } from "@/server/modules/demo-store/settings";
 import {
   getOrdersByCategoryDb,
@@ -44,10 +46,12 @@ export default async function OwnerDashboardPage() {
     getOrdersByCategoryDb(session.restaurantId),
   ]);
   const restaurantName = settings.name;
+  // Only real DB owners have a kitchen login to manage (not demo-cookie sessions).
+  const kitchenAccount =
+    session.role === "owner" && session.userId
+      ? await getKitchenAccount(session.restaurantId)
+      : null;
 
-  // Derived, not invented: a straightforward calculation from two real
-  // values already returned by getTodayOverview(). Guarded against
-  // divide-by-zero on a day with no orders yet.
   const averageOrderValueRupees =
     overview.ordersToday > 0
       ? Math.round(overview.salesTodayRupees / overview.ordersToday)
@@ -55,15 +59,18 @@ export default async function OwnerDashboardPage() {
 
   return (
     <div className="tablor-owner-overview space-y-3 sm:space-y-6">
-      {/* New orders appear in Latest Orders without a manual refresh */}
       <LiveRefresh intervalMs={5000} />
-      {/* Header + notification bell: the owner sees new alerts without opening the sidebar page */}
+
       <div className="flex items-start gap-4">
         <div className="min-w-0 flex-1">
           <OverviewHeader restaurantName={restaurantName} />
         </div>
         <NotificationBell />
       </div>
+
+      {session.role === "owner" && session.userId && (
+        <KitchenAccountCard username={kitchenAccount?.username ?? null} />
+      )}
 
       <MetricStrip
         overview={overview}
@@ -72,10 +79,9 @@ export default async function OwnerDashboardPage() {
       />
 
       <Suspense fallback={<PanelSkeleton />}>
-<AttentionPanel />
-</Suspense>
+        <AttentionPanel />
+      </Suspense>
 
-      {/* Sales trend, category mix, and the floor — the at-a-glance operational picture */}
       <div className="grid gap-5 lg:grid-cols-12">
         <div className="lg:col-span-5">
           <SalesChart points={hourlySeries} />
@@ -87,12 +93,11 @@ export default async function OwnerDashboardPage() {
 
         <div className="lg:col-span-4">
           <Suspense fallback={<PanelSkeleton />}>
-<TableStatusGrid />
-</Suspense>
+            <TableStatusGrid />
+          </Suspense>
         </div>
       </div>
 
-      {/* Money, people and stock: payments, staff attendance, inventory alerts, insights */}
       <div className="grid gap-3 sm:gap-5 sm:grid-cols-2 lg:grid-cols-4">
         <Suspense fallback={<PanelSkeleton className="h-48" />}>
           <PaymentsPanel />
@@ -108,32 +113,30 @@ export default async function OwnerDashboardPage() {
         </Suspense>
       </div>
 
-      {/* What's moving right now, and what's selling */}
       <div className="grid gap-5 lg:grid-cols-12">
         <div className="lg:col-span-7">
           <Suspense fallback={<PanelSkeleton />}>
-<RecentOrdersTable />
-</Suspense>
+            <RecentOrdersTable />
+          </Suspense>
         </div>
 
         <div className="lg:col-span-5">
           <Suspense fallback={<PanelSkeleton />}>
-<TopSellingItems />
-</Suspense>
+            <TopSellingItems />
+          </Suspense>
         </div>
       </div>
 
-      {/* Deeper operational detail: live tickets, kitchen load, device fleet */}
       <div className="grid gap-5 lg:grid-cols-3">
         <Suspense fallback={<PanelSkeleton />}>
-<LiveOrdersPanel />
-</Suspense>
+          <LiveOrdersPanel />
+        </Suspense>
         <Suspense fallback={<PanelSkeleton />}>
-<KitchenStatusPanel />
-</Suspense>
+          <KitchenStatusPanel />
+        </Suspense>
         <Suspense fallback={<PanelSkeleton />}>
-<DeviceHealthPanel />
-</Suspense>
+          <DeviceHealthPanel />
+        </Suspense>
       </div>
     </div>
   );

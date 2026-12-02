@@ -21,7 +21,7 @@ const schema = z.object({
 
   logoDataUrl: z
     .string()
-    .max(300_000, "Logo is too large (max 200 KB)")
+    .max(3_000_000, "Logo file is too large")
     .regex(
       /^data:image\/(png|jpeg|webp);base64,/,
       "Logo must be PNG, JPG or WebP",
@@ -113,6 +113,7 @@ export async function saveSettingsAction(
   }
 
   await saveSettings(session.restaurantId, parsed.data);
+  revalidatePath("/owner", "layout");
   revalidatePath("/owner/settings");
 
   return { ok: true };

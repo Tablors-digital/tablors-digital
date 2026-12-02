@@ -1,25 +1,42 @@
 import { redirect } from "next/navigation";
-import { getDemoRole } from "@/server/modules/auth/session";
+import { getDbSession } from "@/server/modules/auth/session";
 import { demoLogout } from "@/server/modules/auth/demo-actions";
-import { DEMO_RESTAURANT_ID } from "@/server/modules/auth/session";
 import { getMenuIncludingArchivedDb } from "@/server/modules/data/menu-db";
 import { getTablesDb } from "@/server/modules/data/tables-db";
 import { listActiveOrders } from "@/server/modules/orders/db-orders";
 import { KitchenDashboard } from "@/components/kitchen/kitchen-dashboard";
 import { LiveRefresh } from "@/components/live/live-refresh";
+import { runWithTenantScope } from "@/server/modules/tenant/context";
+
+export const dynamic = "force-dynamic";
 
 export default async function KitchenPage() {
-  const role = await getDemoRole();
-  if (role !== "kitchen" && role !== "owner") {
+  const session = await getDbSession();
+  if (!session) {
     redirect("/login");
   }
 
-  // Independent queries run together, not one after another.
-  const [orders, tables, menu] = await Promise.all([
-    listActiveOrders(DEMO_RESTAURANT_ID),
-    getTablesDb(DEMO_RESTAURANT_ID),
-    getMenuIncludingArchivedDb(DEMO_RESTAURANT_ID),
-  ]);
+  if (session.role !== "kitchen" && session.role !== "owner") {
+    redirect("/login");
+  }
+
+  if (!session.restaurantId) {
+    redirect("/login");
+  }
+
+  const [orders, tables, menu] = await runWithTenantScope(
+    {
+      restaurantId: session.restaurantId,
+      actorUserId: session.userId,
+      actorRole: session.role,
+    },
+    () =>
+      Promise.all([
+        listActiveOrders(session.restaurantId!),
+        getTablesDb(session.restaurantId!),
+        getMenuIncludingArchivedDb(session.restaurantId!),
+      ]),
+  );
 
   return (
     <>
@@ -29,7 +46,7 @@ export default async function KitchenPage() {
         orders={orders}
         tables={tables}
         menu={menu}
-        role={role}
+        role={session.role}
         signOutAction={demoLogout}
       />
     </>

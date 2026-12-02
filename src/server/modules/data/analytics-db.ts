@@ -21,8 +21,8 @@ import {
 } from "@/server/modules/demo-store/store";
 
 /**
- * Dashboard aggregates computed from PostgreSQL. Same output shapes as the
- * old in-memory helpers so dashboard components are unchanged.
+- Dashboard aggregates computed from PostgreSQL. Same output shapes as the
+- old in-memory helpers so dashboard components are unchanged.
  */
 
 function istDay(ms: number): string {
@@ -82,8 +82,8 @@ const todayOverviewForRender = cache((restaurantId: string) =>
 );
 
 /**
- * Without `now` this is shared by every panel of one page render (one set of
- * queries instead of one per panel). Passing `now` computes it fresh.
+- Without `now` this is shared by every panel of one page render (one set of
+- queries instead of one per panel). Passing `now` computes it fresh.
  */
 export function getTodayOverviewDb(restaurantId: string, now?: number) {
   return now === undefined
@@ -188,7 +188,12 @@ export async function getOrdersByHourWindowDb(
       bucket.grossValueRupees += order.lines.reduce((s, l) => s + l.qty * l.priceRupees, 0);
     }
   }
-  return buckets.map(({ day: _day, ...rest }) => rest);
+  return buckets.map(({ hour, hourLabel, orders: orderCount, grossValueRupees }) => ({
+    hour,
+    hourLabel,
+    orders: orderCount,
+    grossValueRupees,
+  }));
 }
 
 export async function getSlowActiveOrdersDb(

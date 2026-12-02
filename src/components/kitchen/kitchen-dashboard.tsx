@@ -9,6 +9,7 @@ import {
   KITCHEN_STATUSES,
   type KitchenStatus,
   isKitchenStatus,
+  toKitchenStatus,
 } from "./kitchen-utils";
 import { KitchenHeader } from "./kitchen-header";
 import { OrderSummaryStrip } from "./order-summary-strip";
@@ -16,9 +17,9 @@ import { OrderColumn } from "./order-column";
 import { OrderDetailsPanel } from "./order-details-panel";
 import { MenuAvailabilityPanel } from "./menu-availability-panel";
 
-// Priority used to auto-select a sensible default order when nothing
-// is selected yet — the order a chef would most want to see first.
-const DEFAULT_SELECTION_PRIORITY: KitchenStatus[] = ["ready", "preparing", "new", "served"];
+// Priority used to pick a sensible default order when nothing is manually
+// selected — the order a chef would most want to see first.
+const DEFAULT_SELECTION_PRIORITY: KitchenStatus[] = ["ready", "new", "served"];
 
 export function KitchenDashboard({
   orders,
@@ -44,10 +45,9 @@ export function KitchenDashboard({
   const [search, setSearch] = useState("");
   const [tableFilter, setTableFilter] = useState("all");
   const [statusFilter, setStatusFilter] = useState<KitchenStatus | "all">("all");
-  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [manualSelectedOrderId, setManualSelectedOrderId] = useState<string | null>(null);
   const [sortDirByStatus, setSortDirByStatus] = useState<Record<KitchenStatus, "asc" | "desc">>({
     new: "asc",
-    preparing: "asc",
     ready: "asc",
     served: "desc",
   });
@@ -69,13 +69,10 @@ export function KitchenDashboard({
   const activeOrders = useMemo(() => orders.filter((o) => isKitchenStatus(o.status)), [orders]);
 
   const counts = useMemo(() => {
-    const base: Record<KitchenStatus, number> = { new: 0, preparing: 0, ready: 0, served: 0 };
+    const base: Record<KitchenStatus, number> = { new: 0, ready: 0, served: 0 };
     for (const order of activeOrders) {
-      // activeOrders is already filtered to non-billed, but the
-      // element type is still the general Order type, so guard the
-      // index explicitly rather than relying on narrowing here.
-      if (order.status === "billed") continue;
-      base[order.status] += 1;
+      const ks = toKitchenStatus(order.status);
+      if (ks) base[ks] += 1;
     }
     return base;
   }, [activeOrders]);
@@ -93,22 +90,18 @@ export function KitchenDashboard({
     });
   }, [activeOrders, search, tableFilter, tablesById]);
 
-  // Auto-pick a sensible order to show in Order Details once one
-  // becomes available, and drop the selection if that order leaves
-  // the active list (served → billed, etc.).
-  useEffect(() => {
-    if (selectedOrderId && activeOrders.some((o) => o.id === selectedOrderId)) return;
-    for (const status of DEFAULT_SELECTION_PRIORITY) {
-      const match = activeOrders.find((o) => o.status === status);
-      if (match) {
-        setSelectedOrderId(match.id);
-        return;
-      }
+  const selectedOrder = useMemo(() => {
+    if (manualSelectedOrderId && activeOrders.some((o) => o.id === manualSelectedOrderId)) {
+      return orders.find((o) => o.id === manualSelectedOrderId) ?? null;
     }
-    setSelectedOrderId(null);
-  }, [activeOrders, selectedOrderId]);
+    for (const status of DEFAULT_SELECTION_PRIORITY) {
+      const match = activeOrders.find((o) => toKitchenStatus(o.status) === status);
+      if (match) return match;
+    }
+    return null;
+  }, [activeOrders, manualSelectedOrderId, orders]);
 
-  const selectedOrder = selectedOrderId ? (orders.find((o) => o.id === selectedOrderId) ?? null) : null;
+  const selectedOrderId = selectedOrder?.id ?? null;
 
   function handleAdvance(orderId: string) {
     if (advancingId) return;
@@ -160,19 +153,19 @@ export function KitchenDashboard({
         <div className="flex flex-col gap-5">
           <div
             className={`grid gap-4 ${
-              visibleStatuses.length === 1 ? "grid-cols-1" : "sm:grid-cols-2 xl:grid-cols-4"
+              visibleStatuses.length === 1 ? "grid-cols-1" : "sm:grid-cols-2 xl:grid-cols-3"
             }`}
           >
             {visibleStatuses.map((status) => (
               <OrderColumn
                 key={status}
                 status={status}
-                orders={searchedOrders.filter((o) => o.status === status)}
+                orders={searchedOrders.filter((o) => toKitchenStatus(o.status) === status)}
                 tablesById={tablesById}
                 menuByCode={menuByCode}
                 now={now}
                 selectedOrderId={selectedOrderId}
-                onSelectOrder={setSelectedOrderId}
+                onSelectOrder={setManualSelectedOrderId}
                 advancingId={advancingId}
                 onAdvance={handleAdvance}
                 togglingCode={togglingCode}

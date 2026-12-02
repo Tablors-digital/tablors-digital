@@ -26,12 +26,14 @@ export async function GET(req: Request) {
   const encoder = new TextEncoder();
   const startedAt = Date.now();
   let closed = false;
+  let wakeSleep: (() => void) | null = null;
 
   const stream = new ReadableStream({
     async start(controller) {
       const close = () => {
         if (closed) return;
         closed = true;
+        wakeSleep?.();
         try {
           controller.close();
         } catch {
@@ -39,39 +41,70 @@ export async function GET(req: Request) {
         }
       };
 
-      req.signal.addEventListener("abort", close);
-      controller.enqueue(encoder.encode("retry: 3000\n\n"));
+      const safeEnqueue = (chunk: string): boolean => {
+        if (closed) return false;
+        try {
+          controller.enqueue(encoder.encode(chunk));
+          return true;
+        } catch {
+          close();
+          return false;
+        }
+      };
+
+      req.signal.addEventListener("abort", close, { once: true });
+
+      if (!safeEnqueue("retry: 3000\n\n")) return;
 
       while (!closed && Date.now() - startedAt < MAX_STREAM_MS) {
         try {
           const fresh = await listSince(session.role, since, session.restaurantId);
+          if (closed) break;
 
           for (const notification of fresh) {
             const at = new Date(notification.createdAt);
             // Postgres keeps microseconds, JS only milliseconds: step past this
             // row, otherwise it is re-sent on every poll (repeat sounds/popups).
             if (at.getTime() >= since.getTime()) since = new Date(at.getTime() + 1);
-            controller.enqueue(
-              encoder.encode(
+            if (
+              !safeEnqueue(
                 `id: ${at.getTime()}\ndata: ${JSON.stringify(notification)}\n\n`,
-              ),
-            );
+              )
+            ) {
+              break;
+            }
           }
 
-          if (fresh.length === 0) {
-            controller.enqueue(encoder.encode(": ping\n\n"));
+          if (!closed && fresh.length === 0) {
+            safeEnqueue(": ping\n\n");
           }
         } catch (error) {
-          console.error("[notifications:stream] poll failed", error);
+          if (!closed) {
+            console.error("[notifications:stream] poll failed", error);
+          }
         }
 
-        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+        if (closed) break;
+
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            wakeSleep = null;
+            resolve();
+          }, POLL_MS);
+          wakeSleep = () => {
+            clearTimeout(timer);
+            wakeSleep = null;
+            resolve();
+          };
+        });
       }
 
+      req.signal.removeEventListener("abort", close);
       close();
     },
     cancel() {
       closed = true;
+      wakeSleep?.();
     },
   });
 

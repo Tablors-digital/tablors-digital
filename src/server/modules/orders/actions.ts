@@ -78,11 +78,14 @@ function revalidateOrderSurfaces(): void {
   revalidatePath("/owner/notifications");
 }
 
+/**
+ * Tenant for a customer/table-device order. The TABLE decides it: a table
+ * belongs to exactly one restaurant, so an order can never land in another
+ * restaurant's dashboards — even if someone happens to be signed in to a
+ * different restaurant in the same browser. The session / demo restaurant are
+ * only fallbacks when no table is given.
+ */
 async function resolveRestaurantId(tableId?: string): Promise<string> {
-  const session = await getDemoSession();
-  if (session?.restaurantId) {
-    return session.restaurantId;
-  }
   if (tableId && tableId.trim() !== "") {
     try {
       const [row] = await db
@@ -96,6 +99,10 @@ async function resolveRestaurantId(tableId?: string): Promise<string> {
     } catch (err) {
       console.error("resolveRestaurantId table lookup failed", err);
     }
+  }
+  const session = await getDemoSession();
+  if (session?.restaurantId) {
+    return session.restaurantId;
   }
   return DEMO_RESTAURANT_ID;
 }

@@ -1,41 +1,39 @@
 import { NextResponse } from "next/server";
-import { getDemoRole } from "@/server/modules/auth/session";
-import {
-  getNotificationFeed,
-  markNotificationsRead,
-} from "@/server/modules/notifications/feed";
+import { getDbSession } from "@/server/modules/auth/session";
+import { getNotificationFeed, markNotificationsRead } from "@/server/modules/notifications/feed";
 import { getNotificationById, listFor, setStatus } from "@/server/modules/notifications/store";
 import { acknowledgeWaiterDb } from "@/server/modules/orders/waiter";
-import { DEMO_RESTAURANT_ID } from "@/server/modules/auth/session";
+import { recordAuditLog, runWithTenantScope } from "@/server/modules/tenant/context";
 import "@/server/modules/notifications/connect";
-
-const BUSINESS_ID = "demo-business";
 
 export const dynamic = "force-dynamic";
 
-async function allowed(): Promise<boolean> {
-  const role = String(await getDemoRole()).toLowerCase();
-
-  return role === "owner" || role === "manager";
-}
-
-/** Mirror "read" into the real notification store so the bell and the Notifications page agree. */
-async function markReadInStore(ids: string[] | "all"): Promise<void> {
-  for (const n of await listFor("owner", null)) {
-    if (n.status !== "unread") continue;
-
-    if (ids === "all" || ids.includes(n.id)) {
-      await setStatus(n.id, "owner", "read");
-    }
-  }
+function isOwnerOrManager(role: string | undefined): boolean {
+  const normalized = (role ?? "").toLowerCase();
+  return normalized === "owner" || normalized === "manager";
 }
 
 export async function GET() {
-  if (!(await allowed())) {
+  const session = await getDbSession();
+  if (!session) {
+    return new NextResponse("Unauthorized", { status: 401 });
+  }
+  if (!isOwnerOrManager(session.role)) {
+    await recordAuditLog({
+      restaurantId: session.restaurantId,
+      actorUserId: session.userId ?? null,
+      actorRole: session.role,
+      action: "owner_notifications.read_forbidden",
+      outcome: "deny",
+    });
     return new NextResponse("Forbidden", { status: 403 });
   }
 
-  const feed = await getNotificationFeed(BUSINESS_ID);
+  const restaurantId = session.restaurantId;
+  const feed = await runWithTenantScope(
+    { restaurantId, actorUserId: session.userId, actorRole: session.role },
+    () => getNotificationFeed(restaurantId),
+  );
 
   return NextResponse.json(
     {
@@ -46,50 +44,86 @@ export async function GET() {
         at: n.at.toISOString(),
       })),
     },
-    {
-      headers: {
-        "cache-control": "no-store",
-      },
-    },
+    { headers: { "cache-control": "no-store" } },
   );
 }
 
 export async function POST(req: Request) {
-  if (!(await allowed())) {
+  const session = await getDbSession();
+  if (!session) {
+    return new NextResponse("Unauthorized", { status: 401 });
+  }
+  if (!isOwnerOrManager(session.role)) {
+    await recordAuditLog({
+      restaurantId: session.restaurantId,
+      actorUserId: session.userId ?? null,
+      actorRole: session.role,
+      action: "owner_notifications.mutate_forbidden",
+      outcome: "deny",
+    });
     return new NextResponse("Forbidden", { status: 403 });
   }
 
+  const restaurantId = session.restaurantId;
   const body = (await req.json().catch(() => ({}))) as {
     ids?: unknown;
     all?: unknown;
     acknowledge?: unknown;
   };
 
-  // Acknowledge one notification. For a waiter request this also answers the
-  // customer's device ("ringing" -> "on the way") and clears the table flag.
   if (typeof body.acknowledge === "string") {
-    const n = await getNotificationById(body.acknowledge);
+    const n = await runWithTenantScope(
+      { restaurantId, actorUserId: session.userId, actorRole: session.role },
+      () => getNotificationById(body.acknowledge as string, restaurantId),
+    );
     if (!n) return new NextResponse("Not found", { status: 404 });
+
     if (n.type === "WAITER_CALL" && n.tableId) {
-      await acknowledgeWaiterDb(DEMO_RESTAURANT_ID, n.tableId, "owner");
+      await runWithTenantScope(
+        { restaurantId, actorUserId: session.userId, actorRole: session.role },
+        () => acknowledgeWaiterDb(restaurantId, n.tableId!, session.role),
+      );
     }
-    await setStatus(n.id, "owner", "acknowledged");
+
+    await runWithTenantScope(
+      { restaurantId, actorUserId: session.userId, actorRole: session.role },
+      () => setStatus(n.id, "owner", "acknowledged", restaurantId),
+    );
     return NextResponse.json({ ok: true });
   }
 
   if (body.all === true) {
-    await markNotificationsRead("all", BUSINESS_ID);
-    await markReadInStore("all");
-  } else if (Array.isArray(body.ids)) {
-    const ids = body.ids
-      .filter((id): id is string => typeof id === "string")
-      .slice(0, 100);
-
-    await markNotificationsRead(ids, BUSINESS_ID);
-    await markReadInStore(ids);
-  } else {
-    return new NextResponse("Bad request", { status: 400 });
+    await runWithTenantScope(
+      { restaurantId, actorUserId: session.userId, actorRole: session.role },
+      async () => {
+        await markNotificationsRead("all", restaurantId);
+        const items = await listFor("owner", null, restaurantId);
+        for (const item of items) {
+          if (item.status === "unread") {
+            await setStatus(item.id, "owner", "read", restaurantId);
+          }
+        }
+      },
+    );
+    return NextResponse.json({ ok: true });
   }
 
-  return NextResponse.json({ ok: true });
+  if (Array.isArray(body.ids)) {
+    const ids = body.ids.filter((id): id is string => typeof id === "string").slice(0, 100);
+    await runWithTenantScope(
+      { restaurantId, actorUserId: session.userId, actorRole: session.role },
+      async () => {
+        await markNotificationsRead(ids, restaurantId);
+        const items = await listFor("owner", null, restaurantId);
+        for (const item of items) {
+          if (item.status === "unread" && ids.includes(item.id)) {
+            await setStatus(item.id, "owner", "read", restaurantId);
+          }
+        }
+      },
+    );
+    return NextResponse.json({ ok: true });
+  }
+
+  return new NextResponse("Bad request", { status: 400 });
 }

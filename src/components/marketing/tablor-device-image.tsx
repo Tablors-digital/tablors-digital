@@ -17,7 +17,7 @@ export const DEVICE_ASPECT = DEVICE_IMAGE.width / DEVICE_IMAGE.height;
 export function TablorDeviceImage({
   className = "",
   sizes,
-  priority = false,
+  priority = true,
   alt = DEVICE_IMAGE.alt,
 }: {
   className?: string;
@@ -33,6 +33,7 @@ export function TablorDeviceImage({
       alt={alt}
       sizes={sizes}
       priority={priority}
+      loading="eager"
       className={`block h-auto w-full ${className}`}
     />
   );

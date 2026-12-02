@@ -2,7 +2,7 @@ import "server-only";
 
 import { and, asc, eq } from "drizzle-orm";
 
-import { db } from "@/server/db/client";
+import { db, withTenantDb } from "@/server/db/client";
 import { appDocuments } from "@/server/db/schema";
 
 /**
@@ -15,16 +15,19 @@ export async function getDoc<T>(
   collection: string,
   id: string,
 ): Promise<T | null> {
-  const [row] = await db
-    .select({ data: appDocuments.data })
-    .from(appDocuments)
-    .where(
-      and(
-        eq(appDocuments.restaurantId, restaurantId),
-        eq(appDocuments.collection, collection),
-        eq(appDocuments.id, id),
+  // Tenant-scoped transaction so RLS on app_documents (if enabled) lets this tenant's row through.
+  const [row] = await withTenantDb(restaurantId, (tx) =>
+    tx
+      .select({ data: appDocuments.data })
+      .from(appDocuments)
+      .where(
+        and(
+          eq(appDocuments.restaurantId, restaurantId),
+          eq(appDocuments.collection, collection),
+          eq(appDocuments.id, id),
+        ),
       ),
-    );
+  );
   return row ? (row.data as T) : null;
 }
 
@@ -34,13 +37,15 @@ export async function putDoc<T>(
   id: string,
   data: T,
 ): Promise<void> {
-  await db
-    .insert(appDocuments)
-    .values({ restaurantId, collection, id, data: data as object })
-    .onConflictDoUpdate({
-      target: [appDocuments.restaurantId, appDocuments.collection, appDocuments.id],
-      set: { data: data as object, updatedAt: new Date() },
-    });
+  await withTenantDb(restaurantId, (tx) =>
+    tx
+      .insert(appDocuments)
+      .values({ restaurantId, collection, id, data: data as object })
+      .onConflictDoUpdate({
+        target: [appDocuments.restaurantId, appDocuments.collection, appDocuments.id],
+        set: { data: data as object, updatedAt: new Date() },
+      }),
+  );
 }
 
 export async function listDocs<T>(

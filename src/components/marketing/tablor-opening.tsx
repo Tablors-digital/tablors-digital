@@ -86,7 +86,7 @@ export function TablorOpening() {
     root.focus({ preventScroll: true });
   }, []);
 
-useEffect(() => {
+  useEffect(() => {
     if (window.location.hash) {
       later(() => go("gone"), 0);
       return;
@@ -179,6 +179,7 @@ useEffect(() => {
         <button
           type="button"
           onClick={leave}
+          suppressHydrationWarning
           className="col-start-3 justify-self-end rounded-sm px-2 py-1 text-[10px] uppercase tracking-[0.3em] text-[var(--mkt-text-secondary)] transition-colors hover:text-[var(--mkt-text-primary)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-2 focus-visible:outline-[var(--mkt-lime)]"
         >
           Skip <span aria-hidden="true">→</span>
@@ -306,6 +307,7 @@ useEffect(() => {
             type="button"
             onClick={enter}
             disabled={phase !== "idle"}
+            suppressHydrationWarning
             className="group inline-flex min-h-12 items-center gap-4 rounded-[3px] border border-[var(--mkt-lime)]/45 px-8 py-3.5 text-[11px] font-medium uppercase tracking-[0.34em] text-[var(--mkt-lime)] transition-[background-color,color,border-color,box-shadow] duration-500 hover:border-[var(--mkt-lime)] hover:bg-[var(--mkt-lime)] hover:text-black hover:shadow-[0_0_30px_-8px_var(--mkt-lime)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-offset-4 focus-visible:outline-[var(--mkt-lime)] disabled:opacity-50 motion-reduce:transition-none"
           >
             Enter Tablor
@@ -330,6 +332,7 @@ useEffect(() => {
               type="button"
               onClick={() => setView((v) => (v === "front" ? "back" : "front"))}
               disabled={phase !== "idle"}
+              suppressHydrationWarning
               aria-label={
                 view === "front" ? "Show the back of the device" : "Show the front of the device"
               }

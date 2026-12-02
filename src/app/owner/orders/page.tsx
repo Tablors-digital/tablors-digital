@@ -40,21 +40,17 @@ type PageProps = {
 };
 
 /* ------------------------------------------------------------------ */
-/* Display status: the owner sees four stages. Served + Billed both    */
-/* mean the food is done, so they show as "Completed".                 */
+/* Display status: New -> Ready -> Completed (Served / Billed).       */
 /* ------------------------------------------------------------------ */
-type DisplayStatus = "new" | "preparing" | "ready" | "completed";
+type DisplayStatus = "new" | "ready" | "completed";
 
 const STATUS_FILTERS: { value: "all" | DisplayStatus; label: string }[] = [
   { value: "all", label: "All" },
   { value: "new", label: "New" },
-  { value: "preparing", label: "Preparing" },
   { value: "ready", label: "Ready" },
   { value: "completed", label: "Completed" },
 ];
 
-// Every order today is placed from a table (QR / Tablor device) — the data
-// model has no other channel yet, so "Dine-in" is the only source value.
 type OrderSource = "dine-in";
 const SOURCE_FILTERS: { value: "all" | OrderSource; label: string }[] = [
   { value: "all", label: "All sources" },
@@ -62,8 +58,11 @@ const SOURCE_FILTERS: { value: "all" | OrderSource; label: string }[] = [
 ];
 
 function toDisplayStatus(status: string): DisplayStatus {
-  if (status === "new" || status === "preparing" || status === "ready") {
-    return status;
+  if (status === "new" || status === "preparing") {
+    return "new";
+  }
+  if (status === "ready") {
+    return "ready";
   }
   return "completed";
 }
@@ -77,11 +76,6 @@ const STATUS_STYLE: Record<DisplayStatus, { label: string; chip: string; dot: st
     label: "New",
     chip: "border-[var(--radium-green)]/40 bg-[var(--radium-green)]/10 text-[var(--radium-green)]",
     dot: "bg-[var(--radium-green)]",
-  },
-  preparing: {
-    label: "Preparing",
-    chip: "border-amber-400/40 bg-amber-400/10 text-amber-300",
-    dot: "bg-amber-300",
   },
   ready: {
     label: "Ready",
@@ -97,8 +91,6 @@ const STATUS_STYLE: Record<DisplayStatus, { label: string; chip: string; dot: st
 
 function getNextActionLabel(status: string): string | null {
   switch (status) {
-    // Dine-in: the owner only has two actions, Mark Ready and Mark Served.
-    // Marking a new order ready passes through Preparing automatically.
     case "new":
     case "preparing":
       return "Mark Ready";
@@ -156,7 +148,6 @@ function formatMinutes(minutes: number | null): string {
   return `${Math.round(minutes)} min`;
 }
 
-/** Builds a link that keeps the other filters and changes one. */
 function filterHref(
   current: { date?: string; status: string; source: string },
   patch: Partial<{ status: string; source: string }>,
@@ -200,8 +191,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
     );
   }
 
-  // Read-only extras. If either fails the page still works: payment shows
-  // as Pending and average preparation time shows "—".
   try {
     bills = await listBillsDb(DEMO_RESTAURANT_ID);
   } catch (err) {
@@ -240,10 +229,8 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
     source: sourceFilter,
   };
 
-  // Cancelled orders never appear in the live flow.
   const liveOrders = orders.filter((o) => (o.status as string) !== "cancelled");
 
-  /* ---------------- summary cards (no financial figures) ---------------- */
   const ongoingCount = liveOrders.filter((o) =>
     ["new", "preparing", "ready"].includes(o.status),
   ).length;
@@ -263,7 +250,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
     ? prepTimes.reduce((a, b) => a + b, 0) / prepTimes.length
     : null;
 
-  /* ---------------- filtered list ---------------- */
   const dayOrders = liveOrders
     .filter((o) => istDay(o.createdAt) === selectedDay)
     .filter((o) => statusFilter === "all" || toDisplayStatus(o.status) === statusFilter)
@@ -278,12 +264,12 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
     }`;
 
   const summary = [
-    { label: "Ongoing Orders", value: String(ongoingCount), hint: "New, preparing or ready", icon: ChefHat },
+    { label: "Ongoing Orders", value: String(ongoingCount), hint: "New or ready", icon: ChefHat },
     { label: "Completed Today", value: String(completedToday), hint: "Served or billed", icon: CheckCircle2 },
     {
       label: "Average Preparation Time",
       value: formatMinutes(avgPrep),
-      hint: isToday ? "Order placed → ready, today" : "Order placed → ready, selected day",
+      hint: isToday ? "Order placed -> ready, today" : "Order placed -> ready, selected day",
       icon: Timer,
     },
   ];
@@ -292,7 +278,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
     <div className="space-y-6">
       <LiveRefresh intervalMs={4000} />
 
-      {/* Header */}
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-zinc-50">Live Orders</h1>
@@ -307,7 +292,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
         <OrdersRefreshButton />
       </div>
 
-      {/* Summary cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {summary.map(({ label, value, hint, icon: Icon }) => (
           <div
@@ -326,7 +310,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
         ))}
       </div>
 
-      {/* Filters */}
       <div className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-4">
         <div className="-mt-4">
           <DayPicker value={selectedDay} today={today} yesterday={yesterdayIst()} />
@@ -378,7 +361,7 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
               className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--radium-green)]/50 bg-[var(--radium-green)]/10 px-4 py-3"
             >
               <p className="text-sm font-medium text-[var(--radium-green)]">
-                🔔 Waiter called — {table.label}
+                Waiter called — {table.label}
               </p>
               <form action={acknowledgeWaiter.bind(null, table.id)}>
                 <button
@@ -393,7 +376,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
         </div>
       )}
 
-      {/* Orders */}
       {dayOrders.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-800 bg-zinc-950 px-6 py-14 text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-full bg-zinc-900 text-zinc-500">
@@ -423,7 +405,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
             const display = toDisplayStatus(order.status);
             const style = STATUS_STYLE[display];
             const paid = paidOrderIds.has(order.id);
-            // Only today's orders can still be moved forward; past days are history.
             const action = isToday ? getNextActionLabel(order.status) : null;
             const tableLabel = table?.label ?? order.tableId;
 
@@ -433,7 +414,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
                 id={order.id}
                 className="scroll-mt-6 rounded-2xl border border-zinc-800 bg-zinc-950 p-4 transition target:border-[var(--radium-green)] hover:border-zinc-700 sm:p-5"
               >
-                {/* top row */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -441,7 +421,7 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
                         {formatOrderNo(order.orderNo)}
                       </p>
                       {table?.waiterCalled && (
-                        <span className="text-xs font-medium text-[var(--radium-green)]">🔔 Waiter called</span>
+                        <span className="text-xs font-medium text-[var(--radium-green)]">Waiter called</span>
                       )}
                     </div>
                     <p className="mt-0.5 text-sm text-zinc-400">
@@ -468,7 +448,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
                   </div>
                 </div>
 
-                {/* items */}
                 <ul className="mt-4 space-y-1.5 rounded-xl bg-zinc-900/60 px-3.5 py-3 text-sm text-zinc-300">
                   {order.lines.map((line, i) => (
                     <li
@@ -488,7 +467,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
                   ))}
                 </ul>
 
-                {/* meta */}
                 <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-500">
                   <span className="inline-flex items-center gap-1.5">
                     <Clock className="h-3.5 w-3.5" />
@@ -502,7 +480,6 @@ export default async function LiveOrdersPage({ searchParams }: PageProps) {
                   )}
                 </div>
 
-                {/* actions */}
                 <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-zinc-900 pt-4">
                   {action && (
                     <OrderAdvanceButton

@@ -1,10 +1,10 @@
 "use server";
 
 import { headers } from "next/headers";
-import { Resend } from "resend";
 import { demoRequestSchema } from "./schema";
 import { checkRateLimit } from "./rate-limit";
 import { recordLeadDb } from "@/server/modules/data/devices-db";
+import { sendMail } from "@/server/modules/auth/mailer";
 
 export type SubmitDemoRequestState =
   | { status: "idle" }
@@ -30,13 +30,10 @@ async function sendLeadNotifications(lead: {
   tableCount: number;
   restaurantType?: string;
 }) {
-  const resendApiKey = process.env.RESEND_API_KEY;
   const notifyTo =
     process.env.DEMO_NOTIFY_EMAIL ||
     process.env.DEMO_TO_EMAIL ||
     "tablor.digital@gmail.com";
-  const fromEmail =
-    process.env.RESEND_FROM_EMAIL || "Tablor's Demo Leads <onboarding@resend.dev>";
 
   const summaryLines = [
     `New Tablor's Demo Request`,
@@ -53,34 +50,25 @@ async function sendLeadNotifications(lead: {
   ];
   const textBody = summaryLines.join("\n");
 
-  if (resendApiKey) {
-    const resend = new Resend(resendApiKey);
-
-    const { error } = await resend.emails.send({
-      from: fromEmail,
-      to: notifyTo,
-      subject: `Demo Request: ${lead.restaurantName} (${lead.fullName})`,
-      text: textBody,
-      html: `
-        <div style="font-family:sans-serif;max-width:520px;padding:20px;border:1px solid #e5e7eb;border-radius:12px;">
-          <h2 style="margin:0 0 12px;color:#111827;">New Demo Request — Tablor's</h2>
-          <table style="width:100%;border-collapse:collapse;font-size:14px;">
-            <tr><td style="padding:6px 0;color:#6b7280;">Full Name</td><td style="padding:6px 0;font-weight:600;">${escapeHtml(lead.fullName)}</td></tr>
-            <tr><td style="padding:6px 0;color:#6b7280;">Restaurant</td><td style="padding:6px 0;font-weight:600;">${escapeHtml(lead.restaurantName)}</td></tr>
-            <tr><td style="padding:6px 0;color:#6b7280;">Phone / WhatsApp</td><td style="padding:6px 0;font-weight:600;"><a href="https://wa.me/${lead.phone.replace(/\D/g, "")}">${escapeHtml(lead.phone)}</a></td></tr>
-            <tr><td style="padding:6px 0;color:#6b7280;">Tables</td><td style="padding:6px 0;font-weight:600;">${lead.tableCount}</td></tr>
-            ${lead.restaurantType && lead.restaurantType !== "Other" ? `<tr><td style="padding:6px 0;color:#6b7280;">Venue Type</td><td style="padding:6px 0;">${escapeHtml(lead.restaurantType)}</td></tr>` : ""}
-          </table>
-        </div>
-      `,
-    });
-
-    if (error) {
-      throw new Error(`Resend error: ${error.message}`);
-    }
-  } else {
-    console.warn("[leads] RESEND_API_KEY not set — skipped email send");
-  }
+  // sendMail tries Resend first and falls back to Gmail SMTP, so a lead
+  // notification still arrives while the Resend domain is unverified.
+  await sendMail({
+    to: notifyTo,
+    subject: `Demo Request: ${lead.restaurantName} (${lead.fullName})`,
+    text: textBody,
+    html: `
+      <div style="font-family:sans-serif;max-width:520px;padding:20px;border:1px solid #e5e7eb;border-radius:12px;">
+        <h2 style="margin:0 0 12px;color:#111827;">New Demo Request — Tablor's</h2>
+        <table style="width:100%;border-collapse:collapse;font-size:14px;">
+          <tr><td style="padding:6px 0;color:#6b7280;">Full Name</td><td style="padding:6px 0;font-weight:600;">${escapeHtml(lead.fullName)}</td></tr>
+          <tr><td style="padding:6px 0;color:#6b7280;">Restaurant</td><td style="padding:6px 0;font-weight:600;">${escapeHtml(lead.restaurantName)}</td></tr>
+          <tr><td style="padding:6px 0;color:#6b7280;">Phone / WhatsApp</td><td style="padding:6px 0;font-weight:600;"><a href="https://wa.me/${lead.phone.replace(/\D/g, "")}">${escapeHtml(lead.phone)}</a></td></tr>
+          <tr><td style="padding:6px 0;color:#6b7280;">Tables</td><td style="padding:6px 0;font-weight:600;">${lead.tableCount}</td></tr>
+          ${lead.restaurantType && lead.restaurantType !== "Other" ? `<tr><td style="padding:6px 0;color:#6b7280;">Venue Type</td><td style="padding:6px 0;">${escapeHtml(lead.restaurantType)}</td></tr>` : ""}
+        </table>
+      </div>
+    `,
+  });
 
   const waPhone = process.env.CALLMEBOT_PHONE;
   const waKey = process.env.CALLMEBOT_API_KEY;
@@ -140,20 +128,38 @@ export async function submitDemoRequest(
     return { status: "success" };
   }
 
-  await recordLeadDb({
-    restaurantName: parsed.data.restaurantName,
-    ownerName: parsed.data.fullName,
-    phone: parsed.data.phone,
-    email: parsed.data.email,
-    city: parsed.data.city,
-    tableCount: parsed.data.tableCount,
-    restaurantType: parsed.data.restaurantType,
-  });
+  // 1) Save the lead so it shows in /admin, even if the email fails later.
+  let saved = false;
+  try {
+    await recordLeadDb({
+      restaurantName: parsed.data.restaurantName,
+      ownerName: parsed.data.fullName,
+      phone: parsed.data.phone,
+      email: parsed.data.email,
+      city: parsed.data.city,
+      tableCount: parsed.data.tableCount,
+      restaurantType: parsed.data.restaurantType,
+    });
+    saved = true;
+  } catch (err) {
+    console.error("[leads] Failed to save lead to database:", err);
+  }
 
+  // 2) Notify by email (Resend, then Gmail fallback).
+  let notified = false;
   try {
     await sendLeadNotifications(parsed.data);
+    notified = true;
   } catch (err) {
     console.error("[leads] Failed to send email notification:", err);
+  }
+
+  // Only show an error if the lead was lost completely.
+  if (!saved && !notified) {
+    return {
+      status: "error",
+      message: "Something went wrong. Please try again in a moment.",
+    };
   }
 
   console.info("[leads] demo request received", {
@@ -161,6 +167,8 @@ export async function submitDemoRequest(
     city: parsed.data.city,
     restaurantType: parsed.data.restaurantType,
     tableCount: parsed.data.tableCount,
+    saved,
+    notified,
   });
 
   return { status: "success" };

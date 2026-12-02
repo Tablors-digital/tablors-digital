@@ -117,12 +117,12 @@ function mergeLines(lines: { code: string; name: string; qty: number; priceRupee
  * any) is not yet settled — or, failing that, the latest paid one (so the
  * device can show the thank-you screen until a new customer starts ordering).
  */
-async function findCurrentOrderId(tableId: string): Promise<{ id: string; paid: boolean } | null> {
+async function findCurrentOrderId(tableId: string, rid: string): Promise<{ id: string; paid: boolean } | null> {
   const rows = await db
     .select({ id: orders.id, paidAt: bills.paidAt, hasBill: bills.id })
     .from(orders)
     .leftJoin(bills, eq(bills.orderId, orders.id))
-    .where(and(eq(orders.tableId, tableId), eq(orders.restaurantId, DEMO_RESTAURANT_ID), ne(orders.status, "cancelled")))
+    .where(and(eq(orders.tableId, tableId), eq(orders.restaurantId, rid), ne(orders.status, "cancelled")))
     .orderBy(desc(orders.createdAt))
     .limit(3);
   if (rows.length === 0) return null;
@@ -131,13 +131,17 @@ async function findCurrentOrderId(tableId: string): Promise<{ id: string; paid: 
   return { id: rows[0].id, paid: true };
 }
 
-export async function getCustomerSnapshot(tableId: string): Promise<CustomerSnapshot | null> {
+export async function getCustomerSnapshot(
+  tableId: string,
+  restaurantId?: string,
+): Promise<CustomerSnapshot | null> {
+  const rid = restaurantId || DEMO_RESTAURANT_ID;
   const [table, menu, settings, current, waiter, allOffers] = await Promise.all([
-    getTableByIdDb(DEMO_RESTAURANT_ID, tableId),
-    getMenuDb(DEMO_RESTAURANT_ID),
-    getSettings(DEMO_RESTAURANT_ID),
-    findCurrentOrderId(tableId),
-    getWaiterStateDb(DEMO_RESTAURANT_ID, tableId),
+    getTableByIdDb(rid, tableId),
+    getMenuDb(rid),
+    getSettings(rid),
+    findCurrentOrderId(tableId, rid),
+    getWaiterStateDb(rid, tableId),
     getOffers(),
   ]);
   if (!table) return null;
@@ -187,7 +191,7 @@ export async function getCustomerSnapshot(tableId: string): Promise<CustomerSnap
 
   if (!current) return base;
 
-  const order = await getOrderFromDb(DEMO_RESTAURANT_ID, current.id);
+  const order = await getOrderFromDb(rid, current.id);
   if (!order || order.tableId !== tableId) return base;
 
   const rounds = Math.max(1, ...order.lines.map((l) => l.round ?? 1));
@@ -201,16 +205,16 @@ export async function getCustomerSnapshot(tableId: string): Promise<CustomerSnap
     })),
   };
 
-  let issued = await getBillByOrderIdDb(DEMO_RESTAURANT_ID, order.id);
+  let issued = await getBillByOrderIdDb(rid, order.id);
   if (issued && issued.paidAt === null) {
     // Pull-based gateway verification (no-op unless a QR is open and credentials exist).
     await verifyOpenIntent(issued.id);
-    issued = await getBillByOrderIdDb(DEMO_RESTAURANT_ID, order.id);
+    issued = await getBillByOrderIdDb(rid, order.id);
   }
   base.feedbackSubmitted = Boolean(await getFeedbackByOrderId(order.id));
 
   if (issued) {
-    const summary = await getBillPaymentSummaryDb(DEMO_RESTAURANT_ID, issued.id);
+    const summary = await getBillPaymentSummaryDb(rid, issued.id);
     const paid = summary?.paidRupees ?? 0;
     const status = summary?.status === "paid" || summary?.status === "refunded" ? "paid" : summary?.status === "partial" ? "partial" : "unpaid";
     const billOffers = await readBillOffers(db, issued.id);

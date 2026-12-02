@@ -267,6 +267,7 @@ export default async function PaymentsPage({ searchParams }: PageProps) {
               .reverse()
               .map((bill) => {
                 const s = summaries.get(bill.id)!;
+                const minAmount = Math.min(1, s.remainingRupees);
                 return (
                   <div key={bill.id} id={`bill-${bill.id}`} className={`${card} scroll-mt-6 p-4 target:border-[#d7fe3b] sm:p-5`}>
                     <div className="flex items-start justify-between gap-3">
@@ -304,7 +305,16 @@ export default async function PaymentsPage({ searchParams }: PageProps) {
                           <input type="hidden" name="idempotencyKey" value={randomUUID()} />
                           <label className="block text-xs text-zinc-400">
                             Cash amount ₹
-                            <input type="number" name="amountRupees" defaultValue={s.remainingRupees} min={1} max={s.remainingRupees} step={1} required className={input} />
+                            <input
+                              type="number"
+                              name="amountRupees"
+                              defaultValue={s.remainingRupees}
+                              min={minAmount}
+                              max={s.remainingRupees}
+                              step="any"
+                              required
+                              className={input}
+                            />
                           </label>
                           <SubmitOnceButton className={primaryBtn} pendingLabel="Recording payment…">Pay by cash</SubmitOnceButton>
                         </form>
@@ -315,7 +325,16 @@ export default async function PaymentsPage({ searchParams }: PageProps) {
                           <input type="hidden" name="idempotencyKey" value={randomUUID()} />
                           <label className="block text-xs text-zinc-400">
                             QR amount ₹
-                            <input type="number" name="amountRupees" defaultValue={s.remainingRupees} min={1} max={s.remainingRupees} step={1} required className={input} />
+                            <input
+                              type="number"
+                              name="amountRupees"
+                              defaultValue={s.remainingRupees}
+                              min={minAmount}
+                              max={s.remainingRupees}
+                              step="any"
+                              required
+                              className={input}
+                            />
                           </label>
                           <label className="block text-xs text-zinc-400">
                             Transaction ID / UTR

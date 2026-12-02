@@ -30,7 +30,6 @@ export default async function GstPage({ searchParams }: { searchParams: Promise<
   const nowMs = currentTimestamp();
   const gc = gstCycle(nowMs);
   // Running balance for every ledger row, so the selected month's table can show balance-after.
-  // Running balance for every ledger row, so the selected month's table can show balance-after.
   const { balanceAfter } = rt.ledger.potEntries(B, v.pot.id).reduce(
     (acc, e) => {
       const next = acc.run + e.amount;
@@ -46,7 +45,7 @@ export default async function GstPage({ searchParams }: { searchParams: Promise<
   return (
     <div className="space-y-5 sm:space-y-6">
       <Link href="/owner/pots" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 transition-colors hover:text-zinc-200"><ArrowLeft className="h-4 w-4" /> Back to Pots</Link>
-      <PageHero eyebrow="Tax reserve" title="GST / Tax Reserve" sub="An accounting reserve, not a promise of direct government payment. The tax rate comes from your allocation rules, never a hard-coded percentage.">
+      <PageHero eyebrow="Tax reserve" title="GST / Tax Reserve" sub="An accounting reserve, not a promise of direct government payment. GST is reserved exactly from the GST charged on each bill and split equally into CGST and SGST.">
         <RangeTabs base="/owner/pots/gst" current={range} extra={{ m: v.month }} />
         <a href={csvHref} className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 px-3 py-1.5 text-xs font-semibold text-zinc-100 transition-colors hover:border-[var(--color-gold-500)] hover:text-[var(--color-gold-500)]"><Download className="h-3.5 w-3.5" /> Export CSV</a>
       </PageHero>
@@ -67,6 +66,11 @@ export default async function GstPage({ searchParams }: { searchParams: Promise<
         caption={`GSTR-3B for ${gc.period} · due on the 20th (indicative)`}
       />
 
+      <div className="grid grid-cols-2 gap-3 sm:gap-4">
+        <KpiCard label="CGST reserved" value={formatINR(a.cgst)} icon={Landmark} accent="gold" hint="Half of the GST collected on bills" />
+        <KpiCard label="SGST reserved" value={formatINR(a.sgst)} icon={Landmark} accent="gold" hint="The other half of the GST collected on bills" />
+      </div>
+
       <div className="grid gap-4 lg:grid-cols-5 sm:gap-5">
         <Panel className="lg:col-span-3" title="GST reserve trend" subtitle={`Running balance · ${fmtRange(tr.from, tr.to)}`}
           action={<div className="text-right text-[11px] text-zinc-500"><p className="text-lg font-extrabold tabular-nums" style={{ color: TONE[tr.direction] }}>{tr.change > 0 ? "+" : ""}{formatINR(tr.change)}</p><TrendCaption t={tr} /></div>}>
@@ -79,7 +83,7 @@ export default async function GstPage({ searchParams }: { searchParams: Promise<
             <QuickAction href="#transfer" icon={Send} title="Transfer for tax payment" desc="Request a payout to your account" accent="gold" />
             <QuickAction href={csvHref} icon={Download} title="Export CSV for accountant" desc={v.month ? `Period ${v.month}` : "Latest period"} accent="blue" download />
             <QuickAction href="/owner/pots/approvals" icon={ShieldCheck} title="Approvals" desc="Approve pending tax transfers" accent="green" />
-            <QuickAction href="/owner/pots/rules" icon={SlidersHorizontal} title="Change GST rule" desc="Set how much is reserved" accent="neutral" />
+            <QuickAction href="/owner/pots/allocation" icon={SlidersHorizontal} title="Allocation" desc="Split the rest of each sale" accent="neutral" />
           </div>
         </Panel>
       </div>

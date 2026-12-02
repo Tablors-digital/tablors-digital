@@ -1,26 +1,85 @@
-/**
- * Financial Pots PIN gate — DEMO ONLY.
- *
- * This project does not yet have a configured, per-owner Financial Pots
- * PIN, so this uses a single hardcoded demo PIN, matching how
- * demo-auth.ts handles demo credentials elsewhere in this project.
- *
- * This is NOT real security for real financial data. Before this touches
- * anything real, replace checkPotsPin() with a per-owner PIN stored
- * (hashed) in your database, and rate-limit attempts.
- *
- * The PIN value itself is only ever read and compared here, on the
- * server — it is never sent to the client.
- */
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { cookies } from "next/headers";
 
 export const POTS_PIN_COOKIE = "tablors_pots_pin_verified";
+const CUSTOM_POTS_PIN_COOKIE = "tablors_pots_pin_hash";
 
-/**
- * Demo PIN. Override locally by setting POTS_DEMO_PIN in .env.local if
- * you want to test with a different value without editing this file.
- */
 const DEMO_POTS_PIN = process.env.POTS_DEMO_PIN ?? "2358";
 
-export function checkPotsPin(pin: string): boolean {
-  return pin.trim() === DEMO_POTS_PIN;
+function signingSecret(): string {
+  return (
+    process.env.PIN_SESSION_SECRET ||
+    process.env.SESSION_SECRET ||
+    process.env.AUTH_SECRET ||
+    "dev-only-pin-session-secret"
+  ).trim();
+}
+
+const sign = (payload: string) =>
+  createHmac("sha256", signingSecret()).update(payload).digest("base64url");
+
+function hashPin(pin: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const derived = scryptSync(pin, salt, 32).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+function verifyPinHash(pin: string, stored: string): boolean {
+  const [salt, hex] = stored.split(":");
+  if (!salt || !hex) return false;
+  const a = Buffer.from(hex, "hex");
+  const b = scryptSync(pin, salt, 32);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function isValidPinFormat(pin: string): boolean {
+  return /^\d{4,6}$/.test(pin.trim());
+}
+
+/** Stores a new per-restaurant hashed Financial Pots PIN. */
+export async function setCustomPotsPin(restaurantId: string, newPin: string): Promise<void> {
+  const trimmed = newPin.trim();
+  if (!isValidPinFormat(trimmed)) {
+    throw new Error("PIN must be 4 to 6 digits.");
+  }
+  const payload = `${restaurantId}.${hashPin(trimmed)}`;
+  const token = `${payload}.${sign(payload)}`;
+  const cookieStore = await cookies();
+  cookieStore.set(CUSTOM_POTS_PIN_COOKIE, token, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 365, // 1 year
+  });
+}
+
+/** Checks the restaurant's custom PIN if configured, otherwise falls back to the demo PIN. */
+export async function checkPotsPin(pin: string, restaurantId?: string): Promise<boolean> {
+  const trimmed = pin.trim();
+  if (!trimmed) return false;
+
+  if (restaurantId) {
+    const cookieStore = await cookies();
+    const raw = cookieStore.get(CUSTOM_POTS_PIN_COOKIE)?.value;
+    if (raw) {
+      const lastDot = raw.lastIndexOf(".");
+      if (lastDot > 0) {
+        const payload = raw.slice(0, lastDot);
+        const sig = raw.slice(lastDot + 1);
+        const a = Buffer.from(sig);
+        const b = Buffer.from(sign(payload));
+        if (a.length === b.length && timingSafeEqual(a, b)) {
+          const firstDot = payload.indexOf(".");
+          const storedRid = payload.slice(0, firstDot);
+          const storedHash = payload.slice(firstDot + 1);
+          if (storedRid === restaurantId) {
+            return verifyPinHash(trimmed, storedHash);
+          }
+        }
+      }
+    }
+  }
+
+  return trimmed === DEMO_POTS_PIN;
 }

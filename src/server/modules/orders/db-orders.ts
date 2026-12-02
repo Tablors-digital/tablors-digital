@@ -1,4 +1,3 @@
-
 import "server-only";
 
 import { randomUUID } from "node:crypto";
@@ -35,7 +34,8 @@ import type {
 } from "@/server/modules/demo-store/store";
 
 const MAX_LINE_QTY = 99;
-const FLOW: OrderStatus[] = ["new", "preparing", "ready", "served"];
+// Two-step workflow across kitchen and owner: new -> ready -> served.
+const FLOW: OrderStatus[] = ["new", "ready", "served"];
 
 class OrderError extends Error {}
 
@@ -439,7 +439,7 @@ export type TransitionDbResult =
     };
 
 /**
- * Moves an order one step: new → preparing → ready → served.
+ * Moves an order one step: new -> ready -> served.
  * The status-guarded update prevents concurrent actions from skipping steps.
  */
 export async function transitionOrderInDb(
@@ -467,11 +467,15 @@ export async function transitionOrderInDb(
       return { ok: false, reason: "already-billed" } as const;
     }
 
+    // Legacy "preparing" rows still advance cleanly to "ready".
+    const effectiveFrom: OrderStatus =
+      order.status === "preparing" ? "new" : (order.status as OrderStatus);
+
     if (expectedFrom !== undefined && order.status !== expectedFrom) {
       return { ok: false, reason: "status-changed" } as const;
     }
 
-    const idx = FLOW.indexOf(order.status as OrderStatus);
+    const idx = FLOW.indexOf(effectiveFrom);
 
     if (idx === -1 || idx === FLOW.length - 1) {
       return { ok: false, reason: "already-served" } as const;
@@ -539,7 +543,6 @@ export async function setWaiterCalledInDb(
 
   return rows.length > 0;
 }
-
 
 export type CancelOrderDbResult =
   | { ok: true; tableId: string }

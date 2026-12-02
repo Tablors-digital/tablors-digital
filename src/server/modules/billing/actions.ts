@@ -3,19 +3,20 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 
-import {
-  DEMO_RESTAURANT_ID,
-  getDemoRole,
-} from "@/server/modules/auth/session";
+import { getDbSession } from "@/server/modules/auth/session";
 import { issueBillDb } from "@/server/modules/billing/db-billing";
+import { recordAuditLog, runWithTenantScope } from "@/server/modules/tenant/context";
 
 /**
- * Billing is owner-only financial functionality. The role is checked here
- * on the server for every mutation — hidden buttons are not protection.
+ * Billing is owner-only financial functionality. The role and restaurantId
+ * come from the authenticated DB session on the server for every mutation.
  */
-async function isOwner(): Promise<boolean> {
-  const role = await getDemoRole();
-  return role === "owner";
+async function requireOwnerSession() {
+  const session = await getDbSession();
+  if (!session || session.role !== "owner" || !session.restaurantId) {
+    return null;
+  }
+  return session;
 }
 
 function revalidateBillingSurfaces(): void {
@@ -26,11 +27,6 @@ function revalidateBillingSurfaces(): void {
   revalidatePath("/owner");
 }
 
-/**
- * Sends the owner back to the billing page with a notice code (and an
- * optional bill id). redirect() throws internally, so call it as the
- * last statement of a branch.
- */
 function back(code: string, billId?: string): never {
   const params = new URLSearchParams({ notice: code });
 
@@ -62,9 +58,10 @@ function readNumber(formData: FormData, key: string): number | null {
 
 export async function createBill(
   orderId: string,
-  formData: FormData
+  formData: FormData,
 ): Promise<void> {
-  if (!(await isOwner())) {
+  const session = await requireOwnerSession();
+  if (!session) {
     return back("forbidden");
   }
 
@@ -88,14 +85,19 @@ export async function createBill(
     return back("invalid-discount");
   }
 
+  const restaurantId = session.restaurantId;
   let result;
 
   try {
-    result = await issueBillDb(DEMO_RESTAURANT_ID, orderId.trim(), {
-      gstPercent,
-      serviceChargePercent,
-      discountRupees,
-    });
+    result = await runWithTenantScope(
+      { restaurantId, actorUserId: session.userId, actorRole: session.role },
+      () =>
+        issueBillDb(restaurantId, orderId.trim(), {
+          gstPercent,
+          serviceChargePercent,
+          discountRupees,
+        }),
+    );
   } catch (err) {
     console.error("createBill failed", err);
     return back("invalid");
@@ -105,6 +107,18 @@ export async function createBill(
   revalidateBillingSurfaces();
 
   if (result.ok) {
+    await recordAuditLog({
+      restaurantId,
+      actorUserId: session.userId ?? null,
+      actorRole: session.role,
+      action: "bill.issued",
+      targetType: "bill",
+      targetId: result.bill.id,
+      metadata: {
+        orderId: orderId.trim(),
+        totalRupees: result.bill.totalRupees,
+      },
+    });
     return back("billed", result.bill.id);
   }
 

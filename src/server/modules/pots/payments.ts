@@ -8,8 +8,12 @@ import type { AlertCenter, AuditLog } from "./support";
  *
  * ALL payment provider behaviour here is SIMULATED (prototype mode): events come
  * from the in-memory demo store, never from a real PSP. No card/UPI/bank secrets
- * are accepted or stored. Allocation itself is the pure `allocate` engine fed
- * with owner-published rules only; with no rules, everything is UNALLOCATED.
+ * are accepted or stored.
+ *
+ * Allocation order for a successful payment:
+ *  1. GST and service charge: if the owner gave that pot a percentage in the split, the percentage is used.
+ *     If the pot has no share (0%), the exact amount charged on the bill goes to it.
+ *  2. The rest is split by the owner's percentages; Owner Profit gets the remainder.
  */
 export type PaymentStatus = "PENDING" | "FAILED" | "SUCCESS";
 
@@ -46,6 +50,10 @@ export interface PaymentEvent {
   status: "SUCCESS" | "PENDING" | "FAILED";
   /** Amount eligible for rule allocation (e.g. after tax treatment). Defaults to amount. */
   eligible?: Paise;
+  /** GST charged on the bill, in paise. Reserved exactly in the GST pot unless the split gives GST a percentage. Defaults to 0. */
+  gstPaise?: Paise;
+  /** Service charge on the bill, in paise. Reserved exactly in the Service Charges pot unless the split gives it a percentage. Defaults to 0. */
+  serviceChargePaise?: Paise;
   at?: Date;
 }
 
@@ -80,6 +88,8 @@ export interface PaymentServiceDeps {
   alerts: AlertCenter;
   potIds: () => readonly string[];
   getRules: (businessId: string) => readonly AllocationRule[];
+  /** Finds a pot id by its type, e.g. "GST". */
+  potIdByType?: (type: string) => string | undefined;
   clock?: () => Date;
   /** Refunds at/above this need step-up (Pots spec §11). Default ₹5,000.00. */
   highRiskRefundThreshold?: Paise;
@@ -113,6 +123,14 @@ export class PaymentService {
     assertPaise(eligible, "eligible");
     if (eligible < 0 || eligible > ev.amount) throw new Error("eligible must be within 0..amount");
 
+    const gst = ev.gstPaise ?? 0;
+    const serviceCharge = ev.serviceChargePaise ?? 0;
+    assertPaise(gst, "gst");
+    assertPaise(serviceCharge, "service charge");
+    if (gst < 0 || serviceCharge < 0 || gst + serviceCharge > eligible) {
+      throw new Error("gst + service charge must be within 0..eligible");
+    }
+
     const evKey = `${ev.businessId}:${ev.providerEventId}`;
     if (this.seenEvents.has(evKey)) return { outcome: "DUPLICATE_EVENT" };
     this.seenEvents.add(evKey);
@@ -143,22 +161,39 @@ export class PaymentService {
     for (const id of potIds) monthToDateByPot[id] = ledger.allocatedToPot(ev.businessId, id, mFrom, mTo);
 
     const known = new Set(potIds);
-    const rules = selectActiveRules(this.deps.getRules(ev.businessId), ev.businessId, at).filter((r) => known.has(r.potId));
-    const res = allocate({ eligible, rules, at, monthToDateByPot });
-    const unalloc = ev.amount - res.allocated; // non-eligible part + engine remainder: tracked, never lost
+
+    // Exact, bill-driven amounts go to their own pots first, unless the owner gave that pot a
+    // percentage in the split (then the percentage wins). The owner's split divides the rest.
+    const fixedLines: AllocationLine[] = [];
+    const gstPot = this.deps.potIdByType?.("GST");
+    const servicePot = this.deps.potIdByType?.("SERVICE_CHARGES");
+    const splitRules = this.deps.getRules(ev.businessId);
+    const hasSplitShare = (potId?: string) => !!potId && splitRules.some((r) => r.potId === potId && r.enabled);
+    if (gst > 0 && gstPot && known.has(gstPot) && !hasSplitShare(gstPot)) {
+      fixedLines.push({ potId: gstPot, amount: gst, method: "FIXED", ruleKey: "bill-gst", ruleVersion: 1 });
+    }
+    if (serviceCharge > 0 && servicePot && known.has(servicePot) && !hasSplitShare(servicePot)) {
+      fixedLines.push({ potId: servicePot, amount: serviceCharge, method: "FIXED", ruleKey: "bill-service-charge", ruleVersion: 1 });
+    }
+    const fixed = fixedLines.reduce((sum, l) => sum + l.amount, 0);
+
+    const rules = selectActiveRules(splitRules, ev.businessId, at).filter((r) => known.has(r.potId));
+    const res = allocate({ eligible: eligible - fixed, rules, at, monthToDateByPot });
+    const lines: AllocationLine[] = [...fixedLines, ...res.lines];
+    const unalloc = ev.amount - fixed - res.allocated; // non-eligible part + engine remainder: tracked, never lost
 
     const ruleIdOf = new Map(rules.map((r) => [`${r.ruleKey}:${r.version}`, r.id]));
     const legs: Leg[] = [{ account: "SETTLEMENT", amount: -ev.amount, sourceType: "PAYMENT_RECEIVED" }];
-    for (const l of res.lines) {
+    for (const l of lines) {
       legs.push({ account: potAccount(l.potId), amount: l.amount, sourceType: "ALLOCATION", ruleId: ruleIdOf.get(`${l.ruleKey}:${l.ruleVersion}`), ruleVersion: l.ruleVersion });
     }
     if (unalloc > 0) legs.push({ account: "UNALLOCATED", amount: unalloc, sourceType: "ALLOCATION" });
     ledger.post(ev.businessId, `alloc:${ev.providerRef}`, ev.providerRef, legs, SYSTEM, at);
 
     base.status = "SUCCESS"; base.succeededAt = at; base.eligible = eligible; base.amount = ev.amount;
-    base.allocation = { lines: res.lines, unallocated: unalloc };
+    base.allocation = { lines, unallocated: unalloc };
     base.components = [
-      ...res.lines.map((l): Component => ({ account: potAccount(l.potId), ruleId: ruleIdOf.get(`${l.ruleKey}:${l.ruleVersion}`), ruleVersion: l.ruleVersion, original: l.amount, reversed: 0 })),
+      ...lines.map((l): Component => ({ account: potAccount(l.potId), ruleId: ruleIdOf.get(`${l.ruleKey}:${l.ruleVersion}`), ruleVersion: l.ruleVersion, original: l.amount, reversed: 0 })),
       ...(unalloc > 0 ? [{ account: "UNALLOCATED" as Account, original: unalloc, reversed: 0 }] : []),
     ];
     this.payments.set(pk, base);

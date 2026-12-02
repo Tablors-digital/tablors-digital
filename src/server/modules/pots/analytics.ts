@@ -30,6 +30,32 @@ export const RANGES: readonly { key: RangeKey; label: string }[] = [
 export const parseRange = (v?: string): RangeKey => (RANGES.some((r) => r.key === v) ? (v as RangeKey) : "30d");
 const RANGE_DAYS: Record<Exclude<RangeKey, "all">, number> = { "7d": 7, "30d": 30, "90d": 90 };
 
+export interface CustomRange { from: number; to: number }
+export type AnalyticsRange = RangeKey | CustomRange;
+export type CustomRangeResult = { ok: true; range: CustomRange } | { ok: false; error: string };
+
+const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Start of an IST calendar day, or null if the text is not a real date. */
+function istDayStartOf(iso: string): number | null {
+  if (!ISO_DAY.test(iso)) return null;
+  const [y, m, d] = iso.split("-").map(Number) as [number, number, number];
+  const utc = new Date(Date.UTC(y, m - 1, d));
+  if (utc.getUTCFullYear() !== y || utc.getUTCMonth() !== m - 1 || utc.getUTCDate() !== d) return null;
+  return utc.getTime() - IST_OFFSET_MS;
+}
+
+/** Reads ?from=YYYY-MM-DD&to=YYYY-MM-DD. Returns null when neither is given. */
+export function parseCustomRange(fromIso?: string, toIso?: string, now = new Date()): CustomRangeResult | null {
+  if (!fromIso && !toIso) return null;
+  if (!fromIso || !toIso) return { ok: false, error: "Pick both a From and a To date." };
+  const f = istDayStartOf(fromIso), t = istDayStartOf(toIso);
+  if (f === null || t === null) return { ok: false, error: "Enter valid dates." };
+  const nowMs = now.getTime();
+  if (f > nowMs) return { ok: false, error: "The From date can't be in the future." };
+  if (f > t) return { ok: false, error: "The From date must be on or before the To date." };
+  return { ok: true, range: { from: f, to: Math.min(t + DAY_MS - 1, nowMs) } };
+}
+
 export interface SeriesPoint { t: number; v: Paise }
 export type Direction = "up" | "down" | "flat" | "none";
 
@@ -53,8 +79,9 @@ export interface Trend {
 
 const istDayStart = (ms: number) => Math.floor((ms + IST_OFFSET_MS) / DAY_MS) * DAY_MS - IST_OFFSET_MS;
 
-/** Window start for a range. "all" starts at the first ledger entry (or now when the ledger is empty). */
-export function windowFor(range: RangeKey, now: Date, firstEntryAt: number | null): { from: number; to: number } {
+/** Window start for a range. "all" starts at the first ledger entry (or now when the ledger is empty). A custom range is used as given (end capped at now). */
+export function windowFor(range: AnalyticsRange, now: Date, firstEntryAt: number | null): { from: number; to: number } {
+  if (typeof range === "object") return { from: range.from, to: Math.min(range.to, now.getTime()) };
   const to = now.getTime();
   if (range === "all") return { from: Math.min(firstEntryAt ?? to, to), to };
   return { from: istDayStart(to) - (RANGE_DAYS[range] - 1) * DAY_MS, to };
@@ -132,7 +159,7 @@ function saleEvents(rt: PotsRuntime): { t: number; v: Paise }[] {
 }
 const sumIn = (ev: { t: number; v: Paise }[], from: number, to: number) => ev.reduce((a, e) => (e.t >= from && e.t < to ? a + e.v : a), 0);
 
-export function collectionTrend(rt: PotsRuntime, range: RangeKey, now = new Date()): CollectionTrend {
+export function collectionTrend(rt: PotsRuntime, range: AnalyticsRange, now = new Date()): CollectionTrend {
   const ev = saleEvents(rt).sort((a, b) => a.t - b.t);
   const firstSale = ev[0]?.t ?? null;
   const win = windowFor(range, now, firstSale);
@@ -176,7 +203,7 @@ export interface PotTrendCard {
   targetPaise?: Paise; progressPercent?: number; allocatedThisMonth: Paise;
 }
 
-export function buildOverviewAnalytics(rt: PotsRuntime, range: RangeKey, now = new Date()) {
+export function buildOverviewAnalytics(rt: PotsRuntime, range: AnalyticsRange, now = new Date()) {
   const dash = buildDashboard(rt, now);
   const first = firstEntryAt(rt);
   const win = windowFor(range, now, first);
@@ -222,6 +249,10 @@ export function buildGstAnalytics(rt: PotsRuntime, range: RangeKey, now = new Da
   const trend = balanceTrend(entries, win.from, win.to, range !== "all");
   const totalAllocated = entries.reduce((a, e) => (e.sourceType === "ALLOCATION" || e.sourceType === "ALLOCATION_REVERSAL" ? a + e.amount : a), 0);
 
+  // GST is charged as CGST + SGST in equal halves; derived from the ledger, so nothing extra is stored.
+  const cgst = Math.floor(totalAllocated / 2);
+  const sgst = totalAllocated - cgst;
+
   const events: TimelineEvent[] = entries.map((e): TimelineEvent => {
     const base = { id: e.id, at: e.createdAt.getTime(), amount: e.amount };
     switch (e.sourceType) {
@@ -247,7 +278,7 @@ export function buildGstAnalytics(rt: PotsRuntime, range: RangeKey, now = new Da
   const withBalance = entries.map((e) => ({ e, balanceAfter: (running += e.amount) }));
   const label = (s: string) => ({ ALLOCATION: "Payment allocation", ALLOCATION_REVERSAL: "Refund reversal", PAYOUT: "Tax payout", TRANSFER: "Transfer", ADJUSTMENT: "Owner adjustment" } as Record<string, string>)[s] ?? s;
   return {
-    pot, trend, range, totalAllocated,
+    pot, trend, range, totalAllocated, cgst, sgst,
     balance: rt.ledger.potBalance(B, pot.id),
     available: rt.payouts.getAvailable(B, pot.id),
     reservedForPayouts: rt.ledger.potBalance(B, pot.id) - rt.payouts.getAvailable(B, pot.id),

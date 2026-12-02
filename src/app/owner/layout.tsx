@@ -47,7 +47,7 @@ export default async function OwnerLayout({ children }: { children: ReactNode })
                 <img
                   src={settings.logoDataUrl}
                   alt={`${settings.name} logo`}
-                  className="h-8 w-8 rounded object-cover transition-transform group-hover:scale-105"
+                  className="h-8 w-auto max-w-[110px] rounded object-contain transition-transform group-hover:scale-105"
                 />
               ) : (
                 <Crown

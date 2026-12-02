@@ -11,9 +11,20 @@ import { TablorOpening } from "@/components/marketing/tablor-opening";
 // in tablor-opening.tsx.
 const GATE_GUARD = `(function(){try{var g=document.querySelector("[data-tablor-gate]");if(!g)return;if(location.pathname!=="/"||location.hash){g.hidden=true;g.style.display="none"}}catch(e){}})();`;
 
+// DEV ONLY. Browser extensions (autofill / password managers) stamp
+// `fdprocessedid` on every <button> and <input> before React hydrates,
+// which triggers the "tree hydrated but some attributes didn't match"
+// console error. This strips the attribute as soon as it appears.
+// It is not rendered at all in production builds.
+const STRIP_EXTENSION_ATTRS = `(function(){try{var A="fdprocessedid";function s(n){if(n.nodeType===1){if(n.hasAttribute(A))n.removeAttribute(A);var l=n.querySelectorAll("["+A+"]");for(var i=0;i<l.length;i++)l[i].removeAttribute(A)}}s(document.documentElement);new MutationObserver(function(m){for(var i=0;i<m.length;i++){var r=m[i];if(r.type==="attributes")r.target.removeAttribute(A);else for(var j=0;j<r.addedNodes.length;j++)s(r.addedNodes[j])}}).observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:[A]})}catch(e){}})();`;
+
 export default function MarketingLayout({ children }: { children: ReactNode }) {
   return (
     <div className="tablor-marketing relative flex min-h-screen flex-col">
+      {process.env.NODE_ENV !== "production" && (
+        <script dangerouslySetInnerHTML={{ __html: STRIP_EXTENSION_ATTRS }} />
+      )}
+
       <TablorOpening />
       <script dangerouslySetInnerHTML={{ __html: GATE_GUARD }} />
       {/* Without JS the gate can't be opened, so never show it. */}

@@ -9,7 +9,7 @@ import {
   minutesSince,
 } from "./kitchen-utils";
 import { AvailabilityToggle } from "./availability-toggle";
-import { formatBillNo, formatOrderNo } from "@/lib/order-number";
+import { formatOrderNo } from "@/lib/order-number";
 
 export function OrderCard({
   order,
@@ -47,16 +47,15 @@ export function OrderCard({
         ? formatElapsed(statusAgeMinutes * 60000)
         : formatElapsed(orderAgeMinutes * 60000);
 
-  // Preparing progress against the slowest item's real prep time — a
-  // comparison against existing menu data, not a guessed duration.
+  // Incoming progress against the slowest item's real prep time
   const expectedPrepMinutes =
-    status === "preparing"
+    status === "new"
       ? order.lines.reduce((max, line) => {
           const item = menuByCode.get(line.itemId ?? line.code);
           return item ? Math.max(max, item.prepMinutes) : max;
         }, 0)
       : 0;
-  const prepRatio = expectedPrepMinutes > 0 ? statusAgeMinutes / expectedPrepMinutes : 0;
+  const prepRatio = expectedPrepMinutes > 0 ? orderAgeMinutes / expectedPrepMinutes : 0;
   const isOverrunning = prepRatio >= 1;
 
   return (
@@ -116,10 +115,10 @@ export function OrderCard({
         })}
       </ul>
 
-      {status === "preparing" && expectedPrepMinutes > 0 && (
+      {status === "new" && expectedPrepMinutes > 0 && (
         <div className="mt-3">
           <div className="flex items-center justify-between text-[10px] text-[var(--kd-muted)]">
-            <span>{Math.round(statusAgeMinutes)} min elapsed</span>
+            <span>{Math.round(orderAgeMinutes)} min elapsed</span>
             <span>{expectedPrepMinutes} min target</span>
           </div>
           <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--kd-border)]">
@@ -127,7 +126,7 @@ export function OrderCard({
               className="h-full rounded-full transition-[width]"
               style={{
                 width: `${Math.min(100, prepRatio * 100)}%`,
-                background: isOverrunning ? "var(--kd-error)" : "var(--kd-preparing)",
+                background: isOverrunning ? "var(--kd-error)" : "var(--kd-incoming)",
               }}
             />
           </div>
