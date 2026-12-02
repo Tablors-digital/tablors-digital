@@ -32,6 +32,15 @@ function isRedirectError(err: unknown): boolean {
   return Boolean(err && typeof err === "object" && "digest" in err);
 }
 
+/** Host of DATABASE_URL only (never the user, password or path). */
+function dbHostForLog(): string {
+  try {
+    return new URL(process.env.DATABASE_URL ?? "").hostname || "empty";
+  } catch {
+    return "invalid-url";
+  }
+}
+
 async function findUserByIdentifier(identifier: string, isEmail: boolean) {
   const runQuery = () =>
     withTimeout(
@@ -94,16 +103,28 @@ export async function demoLogin(
   try {
     const [user] = await findUserByIdentifier(identifier, isEmail);
 
+    // DEBUG (safe): no passwords or hashes are logged.
+    console.log("[auth] login lookup", {
+      identifierLength: identifier.length,
+      isEmail,
+      found: Boolean(user),
+      active: user?.active ?? null,
+      hasHash: Boolean(user?.passwordHash),
+      dbHost: dbHostForLog(),
+    });
+
     // Email sign-in is only for accounts that have no username (super admin / legacy).
     const eligible = user && (!isEmail || !user.username);
 
     if (eligible) {
       const now = new Date();
       if (!user.active || !user.passwordHash) {
+        console.log("[auth] login rejected: inactive or no password hash");
         await burnPasswordCheck(password);
         return { status: "error", message: GENERIC_ERROR };
       }
       if (user.lockedUntil && user.lockedUntil > now) {
+        console.log("[auth] login rejected: account locked");
         return {
           status: "error",
           message: "Account temporarily locked. Try again in a few minutes or reset your password.",
@@ -132,10 +153,12 @@ export async function demoLogin(
           ),
         );
         await withTimeout(createDbSession(user.id, user.restaurantId ?? ""));
+        console.log("[auth] login ok, redirecting", { role: mappedRole });
         // No role cookie for real users: getDbSession() already supplies the role.
         redirect(roleHome[mappedRole]);
       }
 
+      console.log("[auth] login rejected: wrong password");
       const attempts = user.failedAttempts + 1;
       await withTimeout(
         withAuthDb((tx) =>
@@ -156,15 +179,18 @@ export async function demoLogin(
 
     if (user) {
       // Found by email but the account signs in with a username.
+      console.log("[auth] login rejected: email used for a username account");
       await burnPasswordCheck(password);
       return { status: "error", message: GENERIC_ERROR };
     }
+
+    console.log("[auth] login: no user found for identifier");
   } catch (err) {
     // Re-throw Next.js redirect errors so navigation works normally.
     if (isRedirectError(err)) {
       throw err;
     }
-    console.error("[auth] demoLogin DB query failed", err);
+    console.error("[auth] demoLogin failed", err);
     return {
       status: "error",
       message: "Database connection took too long or timed out. Please try again.",
