@@ -1,4 +1,4 @@
-import { getPotsRuntime } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { buildReports } from "@/server/modules/pots/reports";
 import { getLoyaltyRuntime, loyaltySummary } from "@/server/modules/financial-pots/loyalty-runtime";
 import { formatINR } from "@/server/modules/pots/money";
@@ -13,9 +13,9 @@ function T({ head, rows }: { head: string[]; rows: (string | number)[][] }) {
       <tbody>{rows.map((row, i) => <tr key={i} className="border-t border-zinc-900">{row.map((c, j) => <td key={j} className="py-2 pr-4">{c}</td>)}</tr>)}</tbody></table></div>
   );
 }
-export default function ReportsPage() {
-  const rt = getPotsRuntime(); const r = buildReports(rt); const l = loyaltySummary(getLoyaltyRuntime(), "demo-business");
-  
+export default async function ReportsPage() {
+  const rt = (await getOwnerPotsRuntime()); const r = buildReports(rt); const l = loyaltySummary(getLoyaltyRuntime(), rt.restaurantId);
+  return (
     <div className="space-y-4 sm:space-y-6">
       <Back /><Header title="Reports" sub="Derived from the ledger, payouts, payroll and audit log. Sandbox data." />
       <Section title="Reconciliation"><p className={r.reconciliation.ok ? "text-sm text-[var(--radium-green)]" : "text-sm text-red-400"}>{r.reconciliation.ok ? "Ledger reconciles: Pots + unallocated = merchant funds." : "Mismatch — investigate."}</p>
@@ -31,5 +31,5 @@ export default function ReportsPage() {
       <Section title="Loyalty"><p className="text-sm text-zinc-300">Members {l.totalMembers} (new this month {l.newThisMonth}, active {l.activeThisMonth}) · issued {l.issued} · redeemed {l.redeemed} · expired {l.expired} · outstanding {l.outstanding} points</p></Section>
       <Section title="Audit trail (latest)"><T head={["When", "Actor", "Action", "Entity"]} rows={r.auditTrail.map((a) => [when(a.at), a.actorId, a.action, a.entityId])} /></Section>
     </div>
-
+  );
 }

@@ -176,9 +176,10 @@ export class PaymentService {
       fixedLines.push({ potId: servicePot, amount: serviceCharge, method: "FIXED", ruleKey: "bill-service-charge", ruleVersion: 1 });
     }
     const fixed = fixedLines.reduce((sum, l) => sum + l.amount, 0);
+    const missingReserve = (gstPot ? 0 : gst) + (servicePot ? 0 : serviceCharge);
 
     const rules = selectActiveRules(splitRules, ev.businessId, at).filter((r) => known.has(r.potId));
-    const res = allocate({ eligible: eligible - fixed, rules, at, monthToDateByPot });
+    const res = allocate({ eligible: Math.max(0, eligible - fixed - missingReserve), rules, at, monthToDateByPot });
     const lines: AllocationLine[] = [...fixedLines, ...res.lines];
     const unalloc = ev.amount - fixed - res.allocated; // non-eligible part + engine remainder: tracked, never lost
 

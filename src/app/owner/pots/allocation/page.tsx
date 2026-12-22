@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
-import { ensurePotsRuntime } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { editablePots, ownerProfitPot } from "@/server/modules/pots/allocation";
 import { AllocationForm } from "../_components/allocation-form";
 
@@ -16,7 +16,7 @@ const NOTICES: Record<string, { text: string; ok?: boolean }> = {
 
 export default async function AllocationPage({ searchParams }: { searchParams: Promise<{ notice?: string }> }) {
   const { notice } = await searchParams;
-  const rt = await ensurePotsRuntime();
+  const rt = await getOwnerPotsRuntime();
   const split = rt.allocation.split;
   const rows = editablePots(rt.pots).map((p) => ({
     id: p.id,
@@ -37,13 +37,12 @@ export default async function AllocationPage({ searchParams }: { searchParams: P
       <Link href="/owner/pots" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 transition-colors hover:text-zinc-200">
         <ArrowLeft className="h-4 w-4" /> Back to Pots
       </Link>
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-zinc-100">Allocation</h1>
-        <p className="mt-1 max-w-2xl text-sm text-zinc-400">
-          Decide what share of every sale goes into each pot. The shares can never add up to more than 100%, and whatever is left goes to Owner Profit.
-          Changes apply to new sales only.
-        </p>
-        {updated ? <p className="mt-1 text-xs text-zinc-500">Last changed {updated}</p> : <p className="mt-1 text-xs text-zinc-500">No split saved yet: everything currently goes to Owner Profit.</p>}
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">Allocation</h1>
+          <p className="mt-1.5 max-w-2xl text-sm text-zinc-400">Set each pot’s share of eligible sales. The remainder goes to {profit?.name ?? "Unallocated"}.</p>
+        </div>
+        <p className="text-xs text-zinc-500">{updated ? `Last saved ${updated}` : "No split saved yet"}</p>
       </div>
 
       {n && (
@@ -52,8 +51,8 @@ export default async function AllocationPage({ searchParams }: { searchParams: P
         </p>
       )}
 
-      <section className="rounded-xl border border-zinc-800 bg-zinc-950 p-4 sm:p-5">
-        <AllocationForm rows={rows} profitName={profit?.name ?? "Owner Profit"} />
+      <section aria-label="Edit allocations">
+        <AllocationForm rows={rows} key={`${split.version}:${rows.map(r => r.id).join(",")}`} profitName={profit?.name ?? "Unallocated"} hasProfit={!!profit} />
       </section>
     </div>
   );

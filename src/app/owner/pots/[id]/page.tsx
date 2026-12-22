@@ -1,10 +1,10 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { getPotsRuntime } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { buildPotView, describeRuleValue, STATUS_LABEL } from "@/server/modules/pots/views";
 import { formatINR } from "@/server/modules/pots/money";
-import { DEMO_BUSINESS_ID } from "@/server/modules/pots/runtime";
+
 import { movePotAction } from "@/server/modules/pots/money-actions";
 import { LiquidGlassPot } from "@/components/pots/LiquidGlassPot";
 import { PotSimulator } from "@/components/pots/PotSimulator";
@@ -16,12 +16,12 @@ export const dynamic = "force-dynamic";
 export default async function FinancialPotDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ notice?: string }> }) {
   const { id } = await params;
   const { notice } = await searchParams;
-  const rt = getPotsRuntime();
+  const rt = await getOwnerPotsRuntime();
   const v = buildPotView(rt, id);
   if (!v) notFound();
   const { card } = v;
   const latest = v.transactions.reduce<(typeof v.transactions)[number] | null>((a, t) => (!a || t.at.getTime() > a.at.getTime() ? t : a), null);
-  const totalHeld = rt.pots.reduce((s, p) => s + rt.ledger.potBalance(DEMO_BUSINESS_ID, p.id), 0);
+  const totalHeld = rt.pots.reduce((s, p) => s + rt.ledger.potBalance(rt.restaurantId, p.id), 0);
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -120,9 +120,10 @@ export default async function FinancialPotDetailPage({ params, searchParams }: {
       </section>
 
       <Notice code={notice} />
+      {card.pot.status === "ARCHIVED" ? <p className="text-sm text-zinc-400">Deleted pot — historical transactions only. Restore from Pots overview to use it again.</p> : (
       <section className="rounded-xl border border-zinc-800 bg-zinc-950 p-4 sm:p-5">
         <h2 className="mb-1 text-sm font-semibold text-zinc-200">Reserve, transfer and pay out</h2>
-        <p className="mb-4 text-xs text-zinc-500">Owner only, step-up and a reason are required. Available to move: {formatINR(rt.payouts.getAvailable(DEMO_BUSINESS_ID, card.pot.id))}. Sandbox: payouts are simulated.</p>
+        <p className="mb-4 text-xs text-zinc-500">Owner only, step-up and a reason are required. Available to move: {formatINR(rt.payouts.getAvailable(rt.restaurantId, card.pot.id))}. Sandbox: payouts are simulated.</p>
         <div className="grid gap-4 sm:gap-6 md:grid-cols-2">
           <form action={movePotAction} className="space-y-3">
             <input type="hidden" name="potId" value={card.pot.id} /><input type="hidden" name="mode" value="reserve" />
@@ -141,7 +142,7 @@ export default async function FinancialPotDetailPage({ params, searchParams }: {
           </form>
         </div>
         <p className="mt-4 text-xs text-zinc-500">To pay money out: <Link className="text-[var(--radium-green)] underline" href="/owner/pots/suppliers">Supplier payment</Link> · <Link className="text-[var(--radium-green)] underline" href="/owner/pots/salary">Salary</Link> · <Link className="text-[var(--radium-green)] underline" href="/owner/pots/profit">Profit withdrawal</Link> · <Link className="text-[var(--radium-green)] underline" href="/owner/pots/approvals">Approvals</Link></p>
-      </section>
+      </section>)}
     </div>
   );
 }

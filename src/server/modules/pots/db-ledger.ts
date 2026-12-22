@@ -1,8 +1,8 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { db } from "@/server/db/client";
-import { ledgerBalances, ledgerEntries, ledgerJournals } from "@/server/db/schema";
+import { db, withTenantDb } from "@/server/db/client";
+import { ledgerBalances, ledgerEntries, ledgerJournals, pots } from "@/server/db/schema";
 import { assertPaise, type Paise } from "./money";
 import { InsufficientFundsError, type Account, type Leg } from "./ledger";
 
@@ -14,7 +14,7 @@ export async function postJournalDb(p: {
   live.forEach((l) => assertPaise(l.amount, "leg"));
   if (live.reduce((a, l) => a + l.amount, 0) !== 0) throw new Error("journal does not balance");
 
-  return db.transaction(async (tx) => {
+  return withTenantDb(p.businessId, async (tx) => {
     const journalId = randomUUID();
     const ins = await tx.insert(ledgerJournals).values({
       id: journalId, businessId: p.businessId, idempotencyKey: p.key,
@@ -25,6 +25,14 @@ export async function postJournalDb(p: {
     const delta = new Map<Account, number>();
     for (const l of live) delta.set(l.account, (delta.get(l.account) ?? 0) + l.amount);
     const accounts = [...delta.keys()].sort(); // fixed lock order: no deadlocks
+    const ids = accounts.filter(a => a.startsWith("POT:")).map(a => a.slice(4));
+    if (ids.length) {
+      const rows = await tx.select().from(pots).where(and(eq(pots.businessId, p.businessId), inArray(pots.id, ids))).orderBy(pots.id).for("update");
+      if (rows.length !== ids.length || rows.some(row => row.archivedAt)) {
+        throw new Error("A pot was archived or is missing. Refresh and retry the transaction.");
+      }
+    }
+
 
     for (const account of accounts) {
       await tx.insert(ledgerBalances).values({ businessId: p.businessId, account, balancePaise: 0 }).onConflictDoNothing();

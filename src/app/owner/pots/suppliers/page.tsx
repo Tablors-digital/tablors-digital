@@ -1,4 +1,4 @@
-import { getPotsRuntime, DEMO_BUSINESS_ID as B } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { addVendorAction, supplierPaymentAction } from "@/server/modules/pots/money-actions";
 import { formatINR } from "@/server/modules/pots/money";
 import { SandTimer } from "@/components/pots/sand-timer";
@@ -11,7 +11,7 @@ const currentTimestamp = () => Date.now();
 
 export default async function SuppliersPage({ searchParams }: { searchParams: Promise<{ notice?: string }> }) {
   const { notice } = await searchParams;
-  const rt = getPotsRuntime();
+  const rt = await getOwnerPotsRuntime(); const B = rt.restaurantId;
   const vendors = rt.directory.vendors(B);
   const list = rt.payouts.list(B, "SUPPLIER");
   const nowMs = currentTimestamp();

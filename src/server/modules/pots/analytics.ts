@@ -1,6 +1,6 @@
 import type { Paise } from "./money";
 import type { LedgerEntry } from "./ledger";
-import { DEMO_BUSINESS_ID as B, type PotsRuntime } from "./runtime";
+import { type PotsRuntime } from "./runtime";
 import type { Pot } from "./support";
 import { buildDashboard, istDayBounds, potSlug } from "./views";
 
@@ -122,7 +122,7 @@ export function balanceTrend(entries: readonly LedgerEntry[], from: number, to: 
 
 function firstEntryAt(rt: PotsRuntime): number | null {
   let min: number | null = null;
-  for (const e of rt.ledger.entries(B)) { const t = e.createdAt.getTime(); if (min === null || t < min) min = t; }
+  for (const e of rt.ledger.entries(rt.restaurantId)) { const t = e.createdAt.getTime(); if (min === null || t < min) min = t; }
   return min;
 }
 
@@ -152,7 +152,7 @@ export interface CollectionTrend {
 /** Net sales (payments received minus refunds paid out) from the SETTLEMENT account. */
 function saleEvents(rt: PotsRuntime): { t: number; v: Paise }[] {
   const out: { t: number; v: Paise }[] = [];
-  for (const e of rt.ledger.entries(B, "SETTLEMENT")) {
+  for (const e of rt.ledger.entries(rt.restaurantId, "SETTLEMENT")) {
     if (e.sourceType === "PAYMENT_RECEIVED" || e.sourceType === "REFUND_PAYOUT") out.push({ t: e.createdAt.getTime(), v: -e.amount });
   }
   return out;
@@ -188,9 +188,9 @@ export function collectionTrend(rt: PotsRuntime, range: AnalyticsRange, now = ne
 export interface Slice { key: string; label: string; value: Paise; percent: number; kind: "pot" | "unallocated"; slug?: string }
 export function allocationSlices(rt: PotsRuntime): { slices: Slice[]; total: Paise } {
   const raw: Omit<Slice, "percent">[] = rt.pots
-    .map((p): Omit<Slice, "percent"> => ({ key: p.type === "CUSTOM" ? p.id : p.type, label: p.name, value: rt.ledger.potBalance(B, p.id), kind: "pot", slug: potSlug(p) }))
+    .map((p): Omit<Slice, "percent"> => ({ key: p.type === "CUSTOM" ? p.id : p.type, label: p.name, value: rt.ledger.potBalance(rt.restaurantId, p.id), kind: "pot", slug: potSlug(p) }))
     .filter((s) => s.value > 0);
-  const un = rt.ledger.unallocated(B);
+  const un = rt.ledger.unallocated(rt.restaurantId);
   if (un > 0) raw.push({ key: "UNALLOCATED", label: "Unallocated", value: un, kind: "unallocated" });
   const total = raw.reduce((a, s) => a + s.value, 0);
   return { total, slices: raw.map((s) => ({ ...s, percent: total > 0 ? Math.round((s.value * 1000) / total) / 10 : 0 })) };
@@ -210,7 +210,7 @@ export function buildOverviewAnalytics(rt: PotsRuntime, range: AnalyticsRange, n
   const cards: PotTrendCard[] = dash.cards.map((c) => ({
     slug: c.slug, pot: c.pot, balance: c.balance, status: c.status, targetPaise: c.targetPaise,
     progressPercent: c.progressPercent, allocatedThisMonth: c.allocatedThisMonth,
-    trend: balanceTrend(rt.ledger.potEntries(B, c.pot.id), win.from, win.to, range !== "all"),
+    trend: balanceTrend(rt.ledger.potEntries(rt.restaurantId, c.pot.id), win.from, win.to, range !== "all"),
   }));
   // Collected today vs yesterday (IST), only when yesterday actually had sales.
   const [dFrom] = istDayBounds(now);
@@ -222,7 +222,7 @@ export function buildOverviewAnalytics(rt: PotsRuntime, range: AnalyticsRange, n
     donut: allocationSlices(rt),
     collection: collectionTrend(rt, range, now),
     todayVsYesterday: { yesterday: yesterday > 0 ? yesterday : null, pct: todayPct },
-    pendingApprovals: rt.payouts.pending(B).length,
+    pendingApprovals: rt.payouts.pending(rt.restaurantId).length,
     history: historyNote(rt, now),
   };
 }
@@ -243,7 +243,7 @@ export function indicativeNextGstDue(now: Date): { date: Date; label: string; ba
 export function buildGstAnalytics(rt: PotsRuntime, range: RangeKey, now = new Date()) {
   const pot = rt.pots.find((p) => p.type === "GST");
   if (!pot) return null;
-  const entries = [...rt.ledger.potEntries(B, pot.id)].sort(byTime);
+  const entries = [...rt.ledger.potEntries(rt.restaurantId, pot.id)].sort(byTime);
   const first = entries[0]?.createdAt.getTime() ?? null;
   const win = windowFor(range, now, first);
   const trend = balanceTrend(entries, win.from, win.to, range !== "all");
@@ -263,7 +263,7 @@ export function buildGstAnalytics(rt: PotsRuntime, range: RangeKey, now = new Da
       default: return { ...base, kind: e.amount > 0 ? "reserve" : "release", title: e.amount > 0 ? "Reserve added by owner" : "Reserve released by owner", detail: e.reason ?? "" };
     }
   });
-  const taxPayouts = rt.payouts.list(B, "TAX");
+  const taxPayouts = rt.payouts.list(rt.restaurantId, "TAX");
   for (const p of taxPayouts) {
     const ref = `${p.maskedRef}${p.invoiceRef ? ` · ${p.invoiceRef}` : ""}`;
     events.push({ id: `${p.id}:req`, at: p.createdAt.getTime(), kind: "payout-requested", title: "Tax transfer requested", detail: ref, amount: -p.amount });
@@ -279,9 +279,9 @@ export function buildGstAnalytics(rt: PotsRuntime, range: RangeKey, now = new Da
   const label = (s: string) => ({ ALLOCATION: "Payment allocation", ALLOCATION_REVERSAL: "Refund reversal", PAYOUT: "Tax payout", TRANSFER: "Transfer", ADJUSTMENT: "Owner adjustment" } as Record<string, string>)[s] ?? s;
   return {
     pot, trend, range, totalAllocated, cgst, sgst,
-    balance: rt.ledger.potBalance(B, pot.id),
-    available: rt.payouts.getAvailable(B, pot.id),
-    reservedForPayouts: rt.ledger.potBalance(B, pot.id) - rt.payouts.getAvailable(B, pot.id),
+    balance: rt.ledger.potBalance(rt.restaurantId, pot.id),
+    available: rt.payouts.getAvailable(rt.restaurantId, pot.id),
+    reservedForPayouts: rt.ledger.potBalance(rt.restaurantId, pot.id) - rt.payouts.getAvailable(rt.restaurantId, pot.id),
     nextDue: indicativeNextGstDue(now),
     timeline: events.slice(0, 12),
     recent: withBalance.slice().reverse().slice(0, 15).map(({ e, balanceAfter }) => ({ id: e.id, at: e.createdAt, label: label(e.sourceType), sourceId: e.sourceId, reason: e.reason ?? "", amount: e.amount, balanceAfter })),
@@ -330,23 +330,23 @@ const elapsedDays = (s: SalaryStaffInput["summary"]) => s.presentDays + s.paidLe
 export function buildSalaryAnalytics(rt: PotsRuntime, period: string, rows: readonly SalaryStaffInput[], range: RangeKey, now = new Date()) {
   const pot = rt.pots.find((p) => p.type === "SALARY");
   if (!pot) return null;
-  const entries = [...rt.ledger.potEntries(B, pot.id)].sort(byTime);
+  const entries = [...rt.ledger.potEntries(rt.restaurantId, pot.id)].sort(byTime);
   const win = windowFor(range, now, entries[0]?.createdAt.getTime() ?? null);
   const trend = balanceTrend(entries, win.from, win.to, range !== "all");
   const active = rows.filter((r) => r.excluded !== "inactive");
   const included = rows.filter((r) => r.excluded === null && r.payable);
   const [y, m] = period.split("-").map(Number) as [number, number];
   const monthFrom = new Date(Date.UTC(y, m - 1, 1)), monthTo = new Date(Date.UTC(y, m, 1));
-  const run = rt.payroll.list(B).find((r) => r.period === period);
+  const run = rt.payroll.list(rt.restaurantId).find((r) => r.period === period);
   const label = (s: string) => ({ ALLOCATION: "Payment allocation", ALLOCATION_REVERSAL: "Refund reversal", PAYOUT: "Salary payout", TRANSFER: "Transfer", ADJUSTMENT: "Owner adjustment" } as Record<string, string>)[s] ?? s;
   let running = 0;
   const recent = entries.map((e) => ({ e, balanceAfter: (running += e.amount) })).reverse().slice(0, 8)
     .map(({ e, balanceAfter }) => ({ id: e.id, at: e.createdAt, label: label(e.sourceType), sourceId: e.sourceId, reason: e.reason ?? "", amount: e.amount, balanceAfter }));
   return {
     pot, trend, range, period, run,
-    balance: rt.ledger.potBalance(B, pot.id),
-    available: rt.payouts.getAvailable(B, pot.id),
-    monthlyAllocation: rt.ledger.allocatedToPot(B, pot.id, monthFrom, monthTo),
+    balance: rt.ledger.potBalance(rt.restaurantId, pot.id),
+    available: rt.payouts.getAvailable(rt.restaurantId, pot.id),
+    monthlyAllocation: rt.ledger.allocatedToPot(rt.restaurantId, pot.id, monthFrom, monthTo),
     totalStaff: active.length,
     totalMinutes: included.reduce((a, r) => a + r.summary.totalMinutes, 0),
     payableTotal: included.reduce((a, r) => a + r.payable!.payablePaise, 0),

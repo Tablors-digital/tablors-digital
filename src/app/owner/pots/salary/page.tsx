@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { ArrowLeft, ChevronLeft, ChevronRight, Clock3, Coins, FilePlus2, FolderOpen, PiggyBank, SlidersHorizontal, UserCog, Users, Wallet } from "lucide-react";
 import { isValidPeriod, formatDuration } from "@/lib/staff-hours";
-import { DEMO_RESTAURANT_ID } from "@/server/modules/auth/session";
+import { getDemoSession } from "@/server/modules/auth/session";
 import { todayInIndia } from "@/server/modules/demo-store/staff";
-import { getPotsRuntime, DEMO_BUSINESS_ID as B } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { createPayrollRunAction } from "@/server/modules/pots/money-actions";
 import { buildPayrollSource } from "@/server/modules/pots/payroll-source";
 import { buildSalaryAnalytics, parseRange } from "@/server/modules/pots/analytics";
@@ -39,9 +39,9 @@ const attendanceTone = (pct: number | null) => (pct === null ? "gold" : pct >= 9
 export default async function SalaryPage({ searchParams }: { searchParams: Promise<{ notice?: string; month?: string; range?: string }> }) {
   const { notice, month, range: r } = await searchParams;
   const range = parseRange(r);
-  const rt = getPotsRuntime();
+  const rt = await getOwnerPotsRuntime(); const B = rt.restaurantId;
   const period = month && isValidPeriod(month) ? month : todayInIndia().slice(0, 7);
-  const rows = await buildPayrollSource(DEMO_RESTAURANT_ID, period); // employees come ONLY from the Staff module
+  const rows = await buildPayrollSource((await getDemoSession())!.restaurantId, period); // employees come ONLY from the Staff module
   const a = buildSalaryAnalytics(rt, period, rows, range);
   if (!a) return <div className="space-y-4"><Link href="/owner/pots" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-zinc-200"><ArrowLeft className="h-4 w-4" /> Back to Pots</Link><p className="text-sm text-zinc-400">No Salary Pot configured.</p></div>;
 

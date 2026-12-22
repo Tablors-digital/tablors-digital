@@ -6,7 +6,8 @@ import { redirect } from "next/navigation";
 import { getDemoSession } from "@/server/modules/auth/session";
 import { getPotsPinVerified } from "@/server/modules/auth/pots-session";
 import { editablePots, validateSplit } from "./allocation";
-import { ensurePotsRuntime, saveAllocationSplit } from "./runtime";
+import { ensurePotsRuntime, saveAllocationSplit, flushPotsPersistence } from "./runtime";
+import { potsBusinessId } from "./business-scope";
 import { sweepUnallocated } from "./sweep";
 
 function back(code: string): never {
@@ -22,7 +23,7 @@ export async function saveAllocationAction(formData: FormData): Promise<void> {
   if (!session || session.role !== "owner") return back("forbidden");
   if (!(await getPotsPinVerified())) return back("step-up-required");
 
-  const rt = await ensurePotsRuntime();
+  const rt = await ensurePotsRuntime(potsBusinessId(session.restaurantId));
   const allowed = editablePots(rt.pots).map((p) => p.id);
 
   const bps: Record<string, number> = {};
@@ -57,6 +58,7 @@ export async function saveAllocationAction(formData: FormData): Promise<void> {
     at: new Date(),
   });
 
+  await flushPotsPersistence(rt);
   revalidatePath("/owner/pots");
   revalidatePath("/owner/pots/allocation");
   return back("saved");
@@ -68,10 +70,11 @@ export async function sweepUnallocatedAction(): Promise<void> {
   if (!session || session.role !== "owner") return backToOverview("sweep-forbidden");
   if (!(await getPotsPinVerified())) return backToOverview("sweep-pin");
 
-  const rt = await ensurePotsRuntime();
+  const rt = await ensurePotsRuntime(potsBusinessId(session.restaurantId));
   let code = "sweep-failed";
   try {
     const r = sweepUnallocated(rt, "owner");
+    await flushPotsPersistence(rt);
     code = r.status === "SWEPT" ? `sweep-ok:${r.moved}` : r.status === "NO_SPLIT" ? "sweep-no-split" : "sweep-nothing";
   } catch (e) {
     console.error("[pots] failed to move unallocated funds:", e);

@@ -7,7 +7,9 @@ import { getDemoSession } from "@/server/modules/auth/session";
 import { getPotsPinVerified } from "@/server/modules/auth/pots-session";
 import { PermissionError, RuleChangeError, type NewRuleInput } from "./support";
 import type { AllocationMethod } from "./rules";
-import { DEMO_BUSINESS_ID, ensurePotsRuntime } from "./runtime";
+import { flushPotsPersistence, ensurePotsRuntime } from "./runtime";
+
+import { potsBusinessId } from "./business-scope";
 
 const METHODS: readonly AllocationMethod[] = ["PERCENTAGE", "FIXED", "MONTHLY_TARGET", "REMAINING"];
 
@@ -39,21 +41,8 @@ export async function publishRuleAction(formData: FormData): Promise<void> {
   const reason = text(formData, "reason");
   if (!reason) return back("reason-required");
 
-  const candidateIds = Array.from(
-    new Set([session.restaurantId, DEMO_BUSINESS_ID].filter((id): id is string => Boolean(id))),
-  );
-
-  let rt = await ensurePotsRuntime(DEMO_BUSINESS_ID);
-  let businessId = DEMO_BUSINESS_ID;
-
-  for (const id of candidateIds) {
-    const candidateRt = await ensurePotsRuntime(id);
-    if (candidateRt.potIds.includes(potId)) {
-      rt = candidateRt;
-      businessId = id;
-      break;
-    }
-  }
+  const businessId = potsBusinessId(session.restaurantId);
+  const rt = await ensurePotsRuntime(businessId);
 
   if (!rt.potIds.includes(potId)) return back("invalid-pot");
 
@@ -83,6 +72,7 @@ export async function publishRuleAction(formData: FormData): Promise<void> {
 
   try {
     rt.registry.publish(businessId, input, { id: "owner", role: "OWNER" }, { stepUpVerified, reason, at: new Date() });
+    await flushPotsPersistence(rt);
   } catch (e) {
     if (e instanceof RuleChangeError) return back(`rule-error:${e.message}`);
     if (e instanceof PermissionError) return back("forbidden");

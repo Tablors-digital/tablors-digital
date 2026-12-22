@@ -1,4 +1,4 @@
-import { getPotsRuntime } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { ACTION_LABEL, BASE_PERMISSIONS, can, type Action } from "@/server/modules/pots/permissions";
 import { formatINR } from "@/server/modules/pots/money";
 import type { ActorRole } from "@/server/modules/pots/support";
@@ -7,8 +7,8 @@ import { Back, Header, Section } from "../_components/ui";
 export const dynamic = "force-dynamic";
 const ROLES = Object.keys(BASE_PERMISSIONS) as ActorRole[];
 
-export default function TeamPage() {
-  const lim = getPotsRuntime().payouts.limits;
+export default async function TeamPage() {
+  const lim = (await getOwnerPotsRuntime()).payouts.limits;
   const actions = Object.keys(ACTION_LABEL) as Action[];
   return (
     <div className="space-y-4 sm:space-y-6">

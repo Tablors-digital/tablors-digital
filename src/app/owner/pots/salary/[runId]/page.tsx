@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { getPotsRuntime } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { adjustPayrollItemAction, approvePayrollAction, executePayrollAction } from "@/server/modules/pots/money-actions";
 import { formatINR } from "@/server/modules/pots/money";
 import { Back, Header, Notice, Section, inputCls, btnCls, btnMuted, statusCls, when } from "../../_components/ui";
@@ -7,7 +7,7 @@ import { Back, Header, Notice, Section, inputCls, btnCls, btnMuted, statusCls, w
 export const dynamic = "force-dynamic";
 
 export default async function SalaryReviewPage({ params, searchParams }: { params: Promise<{ runId: string }>; searchParams: Promise<{ notice?: string }> }) {
-  const { runId } = await params; const { notice } = await searchParams; const rt = getPotsRuntime();
+  const { runId } = await params; const { notice } = await searchParams; const rt = (await getOwnerPotsRuntime());
   let r; try { r = rt.payroll.review(runId); } catch { notFound(); }
   const run = r.run; const draft = run.status === "DRAFT";
   return (

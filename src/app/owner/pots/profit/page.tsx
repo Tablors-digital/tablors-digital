@@ -1,4 +1,4 @@
-import { getPotsRuntime, DEMO_BUSINESS_ID as B } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { profitWithdrawalAction } from "@/server/modules/pots/money-actions";
 import { formatINR } from "@/server/modules/pots/money";
 import { SandTimer } from "@/components/pots/sand-timer";
@@ -11,8 +11,9 @@ const currentTimestamp = () => Date.now();
 
 export default async function ProfitPage({ searchParams }: { searchParams: Promise<{ notice?: string }> }) {
   const { notice } = await searchParams;
-  const rt = getPotsRuntime();
-  const pot = rt.pots.find((p) => p.type === "OWNER_PROFIT")!;
+  const rt = await getOwnerPotsRuntime(); const B = rt.restaurantId;
+  const pot = rt.pots.find((p) => p.type === "OWNER_PROFIT");
+  if (!pot) return <div><Back /><p className="mt-4 text-zinc-400">No Owner Profit pot configured. Restore it from Pots overview to withdraw profit.</p></div>;
   const list = rt.payouts.list(B, "PROFIT");
   const nowMs = currentTimestamp();
   const waiting = list.filter((p) => isPendingStatus(p.status)).sort((a, b) => +a.createdAt - +b.createdAt)[0];

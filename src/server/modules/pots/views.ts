@@ -1,6 +1,6 @@
 import { formatINR, type Paise } from "./money";
 import { selectActiveRules, type AllocationRule } from "./rules";
-import { DEMO_BUSINESS_ID, type PotsRuntime } from "./runtime";
+import { type PotsRuntime } from "./runtime";
 import type { Pot } from "./support";
 
 /**
@@ -27,7 +27,7 @@ export function potSlug(p: Pot): string {
 }
 export function findPotBySlug(rt: PotsRuntime, slug: string): Pot | undefined {
   const s = decodeURIComponent(slug);
-  return rt.pots.find((p) => potSlug(p) === slug || p.id === s);
+  return [...rt.pots, ...(rt.archivedPots ?? [])].find((p) => potSlug(p) === slug || p.id === s);
 }
 
 export function describeRuleValue(r: Pick<AllocationRule, "method" | "value">): string {
@@ -58,7 +58,7 @@ export interface PotCard {
 }
 
 function cardFor(rt: PotsRuntime, pot: Pot, active: AllocationRule[], now: Date): PotCard {
-  const B = DEMO_BUSINESS_ID;
+  const B = rt.restaurantId;
   const mine = active.filter((r) => r.potId === pot.id);
   const target = mine.find((r) => r.method === "MONTHLY_TARGET");
   const [mFrom, mTo] = monthBoundsUTC(now);
@@ -72,7 +72,7 @@ function cardFor(rt: PotsRuntime, pot: Pot, active: AllocationRule[], now: Date)
 }
 
 export function buildDashboard(rt: PotsRuntime, now = new Date()) {
-  const B = DEMO_BUSINESS_ID;
+  const B = rt.restaurantId;
   const [dayFrom, dayTo] = istDayBounds(now);
   const s = rt.ledger.summary(B, dayFrom, dayTo, rt.potIds);
   const rec = rt.ledger.reconcile(B, rt.potIds);
@@ -103,7 +103,7 @@ const SOURCE_LABEL: Record<string, string> = {
 };
 
 export function buildPotView(rt: PotsRuntime, slug: string, now = new Date()) {
-  const B = DEMO_BUSINESS_ID;
+  const B = rt.restaurantId;
   const pot = findPotBySlug(rt, slug);
   if (!pot) return null;
   const all = rt.registry.forBusiness(B);
@@ -123,7 +123,7 @@ export function buildPotView(rt: PotsRuntime, slug: string, now = new Date()) {
 }
 
 export function buildRulesView(rt: PotsRuntime, now = new Date()) {
-  const B = DEMO_BUSINESS_ID;
+  const B = rt.restaurantId;
   const all = rt.registry.forBusiness(B);
   const latest = new Map<string, AllocationRule>();
   for (const r of all) { const c = latest.get(r.ruleKey); if (!c || r.version > c.version) latest.set(r.ruleKey, r); }
@@ -147,13 +147,13 @@ const FILTER_SOURCES: Record<Exclude<TransactionFilter, "ALL">, string[]> = {
 };
 /** Spec screen 13: payments, allocations, transfers, payouts, refunds and reversals, newest first, straight from the ledger. */
 export function buildTransactionsView(rt: PotsRuntime, filter: TransactionFilter = "ALL") {
-  const B = DEMO_BUSINESS_ID;
+  const B = rt.restaurantId;
   const allowed = filter === "ALL" ? null : new Set(FILTER_SOURCES[filter]);
   const rows: TransactionRow[] = rt.ledger.entries(B)
     .filter((e) => !allowed || allowed.has(e.sourceType))
     .map((e) => ({
       id: e.id, at: e.createdAt, journalId: e.journalId,
-      account: e.account === "SETTLEMENT" ? "Settlement" : e.account === "UNALLOCATED" ? "Unallocated" : (rt.pots.find((p) => `POT:${p.id}` === e.account)?.name ?? e.account),
+      account: e.account === "SETTLEMENT" ? "Settlement" : e.account === "UNALLOCATED" ? "Unallocated" : ([...rt.pots, ...(rt.archivedPots ?? [])].find((p) => `POT:${p.id}` === e.account)?.name ?? e.account),
       amount: e.amount, label: SOURCE_LABEL[e.sourceType] ?? e.sourceType, sourceId: e.sourceId,
       reason: e.reason, ruleId: e.ruleId, ruleVersion: e.ruleVersion,
     }))

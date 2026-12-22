@@ -1,9 +1,10 @@
+import { potsBusinessId } from "@/server/modules/pots/business-scope";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/server/db/client";
 import { bills, payments, restaurantTables } from "@/server/db/schema";
 import type { Bill } from "@/server/modules/demo-store/store";
 import { listPaymentsDb } from "@/server/modules/billing/db-billing";
-import { DEMO_BUSINESS_ID, ensurePotsRuntime, type PotsRuntime } from "@/server/modules/pots/runtime";
+import { flushPotsPersistence, ensurePotsRuntime, type PotsRuntime } from "@/server/modules/pots/runtime";
 import { settleLoyaltyForBillDb, reverseLoyaltyForRefundDb } from "@/server/modules/loyalty-db/db-loyalty";
 import { notify } from "@/server/modules/notifications/store";
 
@@ -85,28 +86,9 @@ async function resolvePotsTarget(
   restaurantId: string,
   providerRef?: string,
 ): Promise<{ rt: PotsRuntime; businessId: string }> {
-  const candidates = Array.from(
-    new Set([restaurantId, DEMO_BUSINESS_ID].filter((id): id is string => Boolean(id))),
-  );
-
-  if (providerRef) {
-    for (const id of candidates) {
-      const candidateRt = await ensurePotsRuntime(id);
-      if (candidateRt.payments.getPayment(providerRef, id)) {
-        return { rt: candidateRt, businessId: id };
-      }
-    }
-  }
-
-  for (const id of candidates) {
-    const candidateRt = await ensurePotsRuntime(id);
-    if (candidateRt.registry.forBusiness(id).length > 0) {
-      return { rt: candidateRt, businessId: id };
-    }
-  }
-
-  const fallbackId = DEMO_BUSINESS_ID || restaurantId;
-  return { rt: await ensurePotsRuntime(fallbackId), businessId: fallbackId };
+  void providerRef;
+  const businessId = potsBusinessId(restaurantId);
+  return { rt: await ensurePotsRuntime(businessId), businessId };
 }
 
 export async function onBillPaymentConfirmed(
@@ -178,6 +160,7 @@ export async function onBillPaymentConfirmed(
       status: "SUCCESS",
       at,
     });
+    await flushPotsPersistence(rt);
     if (process.env.NODE_ENV !== "production") {
       console.log(`[pots] business ${businessId} (restaurant ${restaurantId}) bill ${billId} payment ${p.id} (${effectiveMethod}): ${result.outcome}`);
     }
@@ -216,6 +199,7 @@ export async function onPaymentRefunded(input: {
       reason: input.reason,
       stepUpVerified: input.stepUpVerified,
     });
+    await flushPotsPersistence(rt);
     if (res.status === "STEP_UP_REQUIRED") console.error("[pots] large refund needs step-up", input.refundId);
     if (res.status === "BLOCKED") console.error("[pots] refund blocked in pots ledger", input.refundId, res.shortfalls);
   } catch (error) {

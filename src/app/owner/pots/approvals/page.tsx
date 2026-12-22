@@ -1,4 +1,4 @@
-import { getPotsRuntime, DEMO_BUSINESS_ID as B } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { approvePayoutAction, cancelPayoutAction, executePayoutAction } from "@/server/modules/pots/money-actions";
 import { formatINR } from "@/server/modules/pots/money";
 import { SandTimer } from "@/components/pots/sand-timer";
@@ -11,7 +11,7 @@ const currentTimestamp = () => Date.now();
 
 export default async function ApprovalsPage({ searchParams }: { searchParams: Promise<{ notice?: string }> }) {
   const { notice } = await searchParams;
-  const rt = getPotsRuntime();
+  const rt = await getOwnerPotsRuntime(); const B = rt.restaurantId;
   const pending = rt.payouts.pending(B);
   const recent = rt.payouts.list(B).filter((p) => p.status === "SUCCESS" || p.status === "FAILED" || p.status === "CANCELLED").slice(0, 10);
   const name = (id: string) => rt.pots.find((p) => p.id === id)?.name ?? id;

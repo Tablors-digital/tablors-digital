@@ -3,7 +3,10 @@ import {
   Activity, Banknote, Box, Coins, Landmark, Package, Percent, PiggyBank, Receipt, RefreshCw, SlidersHorizontal,
   ShieldCheck, Truck, TriangleAlert, Users, Wallet, Wrench, ListChecks, FileText, type LucideIcon,
 } from "lucide-react";
-import { DEMO_BUSINESS_ID as B, ensurePotsRuntime } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
+import { AddPot, PotMenu } from "@/components/pots/pot-menu";
+import { restorePotAction } from "@/server/modules/pots/pot-actions";
+import { archiveBlockReason } from "@/server/modules/pots/archive-policy";
 import { formatINR } from "@/server/modules/pots/money";
 import { STATUS_LABEL } from "@/server/modules/pots/views";
 import { buildOverviewAnalytics, parseCustomRange, type Direction } from "@/server/modules/pots/analytics";
@@ -43,7 +46,8 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
   const { from, to, notice } = await searchParams;
   const custom = parseCustomRange(from, to);
   const range = custom?.ok ? custom.range : "30d";
-  const rt = await ensurePotsRuntime();
+  const rt = await getOwnerPotsRuntime();
+  const B = rt.restaurantId;
   const o = buildOverviewAnalytics(rt, range);
   const { dash } = o;
   const t = dash.totals;
@@ -71,7 +75,7 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
           error={custom && !custom.ok ? custom.error : undefined} />
       </PotsHeader>
 
-      <Notice code={sweepMessage(notice)} />
+      <Notice code={sweepMessage(notice) ?? notice} />
 
       {!dash.reconciliation.ok && (
         <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-900/60 bg-red-950/20 px-4 py-2.5 text-xs text-red-300">
@@ -94,7 +98,7 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
             ? "Everything is in a pot"
             : splitSaved
               ? "Left over from before your split. Move it into your pots with one click."
-              : <>New sales go to <span className="text-zinc-300">Owner Profit</span> until you set a split.</>}
+              : <>New sales follow the configured split; any remainder goes to the active profit pot or stays unallocated.</>}
           action={t.unallocated > 0 || !splitSaved
             ? { href: "/owner/pots/allocation", label: splitSaved ? "Edit split" : "Set your split" }
             : undefined}
@@ -127,6 +131,7 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
       <div>
         <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
           <div><h2 className="text-sm font-semibold tracking-wide text-zinc-100">Pot balances</h2><p className="text-xs text-zinc-500">Liquid level = remaining balance vs the pot&apos;s monthly target · hover a jar for the breakdown</p></div>
+          <AddPot />
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3">
           {o.cards.map((c, i) => {
@@ -136,7 +141,7 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
             const tone = TONE[dir];
             const rgb = dir === "up" ? "57,255,106" : dir === "down" ? "255,92,92" : "161,161,170";
             return (
-              <Link key={c.pot.id} href={`/owner/pots/${c.slug}`} className="pots-panel pots-card-hover pots-rise group relative block overflow-hidden rounded-2xl border border-zinc-800/80 p-4 hover:border-zinc-600 sm:p-5"
+              <div key={c.pot.id} className="pots-panel pots-card-hover pots-rise group relative block overflow-hidden rounded-2xl border border-zinc-800/80 p-4 hover:border-zinc-600 sm:p-5"
                 style={{ ["--pots-glow" as string]: `rgba(${rgb},0.30)`, animationDelay: `${i * 40}ms` }}>
                 <div aria-hidden className="pointer-events-none absolute -right-10 -top-12 h-28 w-28 rounded-full blur-2xl" style={{ background: `rgba(${rgb},0.12)` }} />
                 <div className="relative flex items-center justify-between">
@@ -144,10 +149,10 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
                     <span className="grid h-9 w-9 place-items-center rounded-xl border border-zinc-800 bg-black/40" style={{ color: potColour(c.pot.type === "CUSTOM" ? c.pot.id : c.pot.type, i) }}><Icon className="h-[18px] w-[18px]" /></span>
                     <p className="text-sm font-semibold text-zinc-100">{c.pot.name}</p>
                   </div>
-                  <TrendBadge direction={tr.direction} pct={tr.pct} note={tr.pctNote} compact />
+                  <div className="flex items-center gap-1"><TrendBadge direction={tr.direction} pct={tr.pct} note={tr.pctNote} compact /><PotMenu id={c.pot.id} name={c.pot.name} type={c.pot.type} balance={c.balance} hasLegacyRules={archiveBlockReason(c.pot.id, 0, [], [], rt.registry.forBusiness(B)) !== null} key={c.pot.name} /></div>
                 </div>
                 <p className="relative mt-2 text-[11px]" style={{ color: tone }}>{DIR_WORD[tr.direction]}{tr.direction !== "none" && tr.direction !== "flat" ? ` · ${tr.change > 0 ? "+" : ""}${formatINR(tr.change)}` : ""}</p>
-                <div className="relative mt-3">
+                <Link href={`/owner/pots/${encodeURIComponent(c.pot.id)}`} className="relative mt-3 block" aria-label={`View ${c.pot.name} pot`}>
                   <LiquidGlassPot
                     name={c.pot.name}
                     accentColour={potColour(c.pot.type === "CUSTOM" ? c.pot.id : c.pot.type, i)}
@@ -157,7 +162,7 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
                     recentDelta={tr.direction === "none" ? null : { paise: tr.change, label: "Change in range" }}
                     size="md"
                   />
-                </div>
+                </Link>
                 <div className="relative mt-2 flex items-center justify-between text-[11px] text-zinc-500">
                   <span>{fmtRange(tr.from, tr.to)}</span><TrendCaption t={tr} />
                 </div>
@@ -168,11 +173,19 @@ export default async function FinancialPotsPage({ searchParams }: { searchParams
                   </div>
                 ) : null}
                 <span className="relative mt-3 inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium" style={{ color: STATUS_TONE[c.status], borderColor: `color-mix(in srgb, ${STATUS_TONE[c.status]} 35%, transparent)`, background: `color-mix(in srgb, ${STATUS_TONE[c.status]} 8%, transparent)` }}>{STATUS_LABEL[c.status]}</span>
-              </Link>
+              </div>
             );
           })}
         </div>
       </div>
+
+      {rt.archivedPots?.length ? <details className="rounded-xl border border-zinc-800 p-4">
+        <summary className="cursor-pointer text-sm text-zinc-400">Deleted pots ({rt.archivedPots.length})</summary>
+        <ul className="mt-3 space-y-2">{rt.archivedPots.map(p => <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <Link className="text-zinc-300 underline" href={`/owner/pots/${encodeURIComponent(p.id)}`}>{p.name} · history</Link>
+          <form action={restorePotAction}><input type="hidden" name="potId" value={p.id} /><button className="rounded-lg border border-zinc-700 px-3 py-1 text-xs text-green-300">Restore</button></form>
+        </li>)}</ul>
+      </details> : null}
 
       {/* Quick actions + alerts */}
       <div className="grid gap-4 lg:grid-cols-3 sm:gap-5">

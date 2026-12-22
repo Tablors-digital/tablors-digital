@@ -17,7 +17,8 @@ import {
 import type { RewardType } from "@/server/modules/loyalty-db/engine";
 import { parseRupees } from "./money";
 import { simulatedProvider } from "./payouts";
-import { DEMO_BUSINESS_ID, ensurePotsRuntime, getPotsRuntime, type PotsRuntime } from "./runtime";
+import { ensurePotsRuntime, flushPotsPersistence, getPotsRuntime, type PotsRuntime } from "./runtime";
+import { potsBusinessId } from "./business-scope";
 import type { ActorRole } from "./support";
 
 type ActionCtx = {
@@ -25,11 +26,13 @@ type ActionCtx = {
   id: string;
   stepUp: boolean;
   restaurantId: string;
+  actualRestaurantId?: string;
 };
 
 async function actor(): Promise<ActionCtx> {
   const session = await getDemoSession();
-  const restaurantId = session?.restaurantId || DEMO_BUSINESS_ID;
+  if (!session || !session.restaurantId) throw new Error("Sign in first.");
+  const restaurantId = session.restaurantId;
   const r = String(session?.role ?? "staff").toUpperCase();
   const role = (["OWNER", "MANAGER", "ACCOUNTANT", "STAFF"].includes(r) ? r : "STAFF") as ActorRole;
   return { role, id: role.toLowerCase(), stepUp: await getPotsPinVerified(), restaurantId };
@@ -57,21 +60,12 @@ async function run(
   let code = "done";
   try {
     const rawCtx = await actor();
-    const candidates = Array.from(
-      new Set([rawCtx.restaurantId, DEMO_BUSINESS_ID].filter((id): id is string => Boolean(id))),
-    );
-    let rt = await ensurePotsRuntime(DEMO_BUSINESS_ID);
-    let businessId = DEMO_BUSINESS_ID;
-    for (const id of candidates) {
-      const candidateRt = await ensurePotsRuntime(id);
-      if (candidateRt.pots.length > 0 && id === DEMO_BUSINESS_ID) {
-        rt = candidateRt;
-        businessId = id;
-        break;
-      }
-    }
-    const ctx: ActionCtx = { ...rawCtx, restaurantId: businessId };
+    if (!rawCtx.stepUp) throw new Error("Pots PIN verification required.");
+    const businessId = potsBusinessId(rawCtx.restaurantId);
+    const rt = await ensurePotsRuntime(businessId);
+    const ctx: ActionCtx = { ...rawCtx, restaurantId: businessId, actualRestaurantId: rawCtx.restaurantId };
     code = (await fn(ctx, rt)) ?? "done";
+    await flushPotsPersistence(rt);
   } catch (e) {
     code = `error:${e instanceof Error ? e.message : "Something went wrong"}`;
   }
@@ -82,7 +76,7 @@ async function run(
 // ---------- Pot detail: reserve / transfer ----------
 export async function movePotAction(f: FormData): Promise<void> {
   const potId = txt(f, "potId");
-  return run(`/owner/pots/${potId}`, (a, runtime) => {
+  return run(`/owner/pots/${encodeURIComponent(potId)}`, (a, runtime) => {
     const to = txt(f, "to");
     const mode = txt(f, "mode");
     const from = mode === "reserve" ? ("UNALLOCATED" as const) : { potId };
@@ -114,21 +108,23 @@ export async function addVendorAction(f: FormData): Promise<void> {
 // ---------- Salary ----------
 export async function createPayrollRunAction(f: FormData): Promise<void> {
   const a = await actor();
-  const runtime = await ensurePotsRuntime(a.restaurantId);
+  const businessId = potsBusinessId(a.restaurantId);
+  const runtime = await ensurePotsRuntime(businessId);
   const salaryPot = runtime.pots.find((p) => p.type === "SALARY")?.id ?? "";
   const runId = `run_${txt(f, "period")}_${Date.now().toString(36)}`;
   let failed = "";
   try {
+    if (a.role !== "OWNER" || !a.stepUp || !salaryPot) throw new Error("Owner PIN and an active Salary pot are required.");
     const period = txt(f, "period");
     if (!isValidPeriod(period)) throw new Error("Choose a payroll month.");
-    if (runtime.payroll.list(a.restaurantId).some((r) => r.period === period)) {
+    if (runtime.payroll.list(businessId).some((r) => r.period === period)) {
       throw new Error(`A payroll run for ${period} already exists. Open it from the list below.`);
     }
     const rows = (await buildPayrollSource(a.restaurantId, period)).filter((r) => r.excluded === null && r.payable);
     if (!rows.length) throw new Error("No active staff with a monthly salary. Add salaries in the Staff module first.");
     runtime.payroll.createRun({
       runId,
-      businessId: a.restaurantId,
+      businessId,
       potId: salaryPot,
       period,
       actorId: a.id,
@@ -140,6 +136,7 @@ export async function createPayrollRunAction(f: FormData): Promise<void> {
         salaryPaise: r.payable!.payablePaise,
       })),
     });
+    await flushPotsPersistence(runtime);
   } catch (e) {
     failed = e instanceof Error ? e.message : "Could not create the payroll run.";
   }
@@ -317,7 +314,7 @@ export async function saveLoyaltySettingsAction(f: FormData): Promise<void> {
     }
     const minBill = txt(f, "minBill") ? parseRupees(txt(f, "minBill")) : 0;
     if (minBill === null) throw new Error("Enter a valid minimum bill.");
-    await saveLoyaltySettingsDb(a.restaurantId, {
+    await saveLoyaltySettingsDb((a.actualRestaurantId ?? a.restaurantId), {
       enabled: txt(f, "enabled") === "on",
       earnPoints: per,
       earnSpendPaise: block,
@@ -344,7 +341,7 @@ export async function createRewardAction(f: FormData): Promise<void> {
     if (txt(f, "value") && value === null) throw new Error("Enter a valid value.");
     const pct = optInt(f, "percent");
     if (pct !== null && (pct < 1 || pct > 100)) throw new Error("Percent must be 1–100.");
-    await createRewardDb(a.restaurantId, {
+    await createRewardDb((a.actualRestaurantId ?? a.restaurantId), {
       name,
       type: txt(f, "type") as RewardType,
       pointsCost: cost,
@@ -362,7 +359,7 @@ export async function createRewardAction(f: FormData): Promise<void> {
 
 export async function enrolMemberAction(f: FormData): Promise<void> {
   return run("/owner/pots/loyalty", async (a) => {
-    const c = await findOrCreateCustomerDb(a.restaurantId, txt(f, "phone"));
+    const c = await findOrCreateCustomerDb((a.actualRestaurantId ?? a.restaurantId), txt(f, "phone"));
     if (!c) throw new Error("Enter a valid 10-digit mobile number.");
     return "Member enrolled.";
   });
@@ -372,7 +369,7 @@ export async function adjustPointsAction(f: FormData): Promise<void> {
   const id = txt(f, "memberId");
   return run(`/owner/pots/loyalty/${id}`, async (a) => {
     if (a.role !== "OWNER" && a.role !== "MANAGER") throw new Error("You cannot adjust points.");
-    const res = await adjustPointsDb(a.restaurantId, id, Number(txt(f, "points")), txt(f, "reason"), a.id, txt(f, "requestId") || uid("adj"));
+    const res = await adjustPointsDb((a.actualRestaurantId ?? a.restaurantId), id, Number(txt(f, "points")), txt(f, "reason"), a.id, txt(f, "requestId") || uid("adj"));
     if (!res.ok) throw new Error(res.message);
     return "Points adjusted and logged.";
   });
@@ -382,7 +379,7 @@ export async function setMemberStatusAction(f: FormData): Promise<void> {
   const id = txt(f, "memberId");
   return run(`/owner/pots/loyalty/${id}`, async (a) => {
     if (a.role !== "OWNER" && a.role !== "MANAGER") throw new Error("You cannot change member status.");
-    await setCustomerStatusDb(a.restaurantId, id, txt(f, "status") === "SUSPENDED" ? "blocked" : "active");
+    await setCustomerStatusDb((a.actualRestaurantId ?? a.restaurantId), id, txt(f, "status") === "SUSPENDED" ? "blocked" : "active");
     return "Member updated.";
   });
 }

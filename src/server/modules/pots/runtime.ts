@@ -1,9 +1,9 @@
-import { asc, eq } from "drizzle-orm";
-import { db } from "@/server/db/client";
-import { ledgerEntries, ledgerJournals, pots as potsTable } from "@/server/db/schema";
-import { listDocs, putDoc } from "@/server/modules/data/documents";
+import { and, asc, eq } from "drizzle-orm";
+import { db, withTenantDb } from "@/server/db/client";
+import { appDocuments, ledgerEntries, ledgerJournals, pots as potsTable } from "@/server/db/schema";
+import { getDoc, putDoc } from "@/server/modules/data/documents";
 import { postJournalDb } from "./db-ledger";
-import { listPotsDb } from "./db-pots";
+import { listPotsDb, saveSplitDb } from "./db-pots";
 import { Ledger, type Account, type Leg } from "./ledger";
 import { PaymentService } from "./payments";
 import { PayoutService, type Payout } from "./payouts";
@@ -25,7 +25,8 @@ import {
   type PotType,
 } from "./support";
 
-export const DEMO_BUSINESS_ID = "demo-business";
+import { DEMO_BUSINESS_ID } from "./business-scope";
+export { DEMO_BUSINESS_ID } from "./business-scope";
 
 export interface PotsRuntime {
   restaurantId: string;
@@ -40,6 +41,7 @@ export interface PotsRuntime {
   directory: Directory;
   pots: Pot[];
   potIds: string[];
+  archivedPots?: Pot[];
 }
 
 const DOC_COLLECTION = "pots_state";
@@ -72,17 +74,33 @@ function reviveDates<T>(val: T): T {
   return val;
 }
 
+const pendingWrites = new WeakMap<PotsRuntime, Promise<void>>();
+const hydrated = new WeakSet<PotsRuntime>();
+const replayPosts = new WeakMap<PotsRuntime, Ledger["post"]>();
+function track(rt: PotsRuntime, task: () => Promise<unknown>): void {
+  const previous = pendingWrites.get(rt) ?? Promise.resolve();
+  const next = previous.then(async () => { await task(); });
+  pendingWrites.set(rt, next);
+  void next.catch(() => {});
+}
+export async function flushPotsPersistence(rt: PotsRuntime): Promise<void> {
+  const pending = pendingWrites.get(rt);
+  if (!pending) return;
+  try { await pending; }
+  catch (e) { getRuntimeMap().delete(rt.restaurantId); throw e; }
+  finally { if (pendingWrites.get(rt) === pending) pendingWrites.delete(rt); }
+}
+
 function attachPersistence(rt: PotsRuntime): void {
   const tenantId = rt.restaurantId;
 
   const origPost = rt.ledger.post.bind(rt.ledger);
+  replayPosts.set(rt, origPost);
   rt.ledger.post = (businessId: string, key: string, sourceId: string, legs: Leg[], actorId: string, at: Date, reason?: string) => {
     const scopedBusinessId = businessId || tenantId;
     const wrote = origPost(scopedBusinessId, key, sourceId, legs, actorId, at, reason);
     if (wrote) {
-      void postJournalDb({ businessId: scopedBusinessId, key, sourceId, legs, actorId, at, reason }).catch((err) =>
-        console.error("[pots-db] failed to persist journal", key, err),
-      );
+      track(rt, () => postJournalDb({ businessId: scopedBusinessId, key, sourceId, legs, actorId, at, reason }));
     }
     return wrote;
   };
@@ -90,7 +108,7 @@ function attachPersistence(rt: PotsRuntime): void {
   const origAudit = rt.audit.record.bind(rt.audit);
   rt.audit.record = (e) => {
     const row = origAudit({ ...e, businessId: e.businessId || tenantId });
-    void saveStateDoc(tenantId, "audit", rt.audit.list(tenantId));
+    track(rt, () => putDoc(tenantId, DOC_COLLECTION, "audit", rt.audit.list(tenantId)));
     return row;
   };
 
@@ -104,11 +122,11 @@ function attachPersistence(rt: PotsRuntime): void {
   const origPublish = rt.registry.publish.bind(rt.registry);
   rt.registry.publish = (businessId, input, actor, ctx) => {
     const rule = origPublish(businessId || tenantId, input, actor, ctx);
-    void saveStateDoc(tenantId, "rules", rt.registry.forBusiness(tenantId));
+    track(rt, () => putDoc(tenantId, DOC_COLLECTION, "rules", rt.registry.forBusiness(tenantId)));
     return rule;
   };
 
-  const persistPayouts = () => saveStateDoc(tenantId, "payouts", rt.payouts.list(tenantId));
+  const persistPayouts = () => track(rt, () => putDoc(tenantId, DOC_COLLECTION, "payouts", rt.payouts.list(tenantId)));
   const origReq = rt.payouts.requestPayout.bind(rt.payouts);
   rt.payouts.requestPayout = (i) => { const p = origReq({ ...i, businessId: i.businessId || tenantId }); void persistPayouts(); return p; };
   const origApp = rt.payouts.approvePayout.bind(rt.payouts);
@@ -118,7 +136,7 @@ function attachPersistence(rt: PotsRuntime): void {
   const origExe = rt.payouts.executePayout.bind(rt.payouts);
   rt.payouts.executePayout = (id, res, at) => { const p = origExe(id, res, at); void persistPayouts(); return p; };
 
-  const persistPayroll = () => saveStateDoc(tenantId, "payroll", rt.payroll.list(tenantId));
+  const persistPayroll = () => track(rt, () => putDoc(tenantId, DOC_COLLECTION, "payroll", rt.payroll.list(tenantId)));
   const origCreateRun = rt.payroll.createRun.bind(rt.payroll);
   rt.payroll.createRun = (i) => { const r = origCreateRun({ ...i, businessId: i.businessId || tenantId }); void persistPayroll(); return r; };
   const origAdjItem = rt.payroll.adjustItem.bind(rt.payroll);
@@ -172,43 +190,13 @@ function buildEmpty(restaurantId: string): PotsRuntime {
   };
 }
 
-async function hydrateFromDb(rt: PotsRuntime): Promise<void> {
+async function syncLedger(rt: PotsRuntime): Promise<void> {
   const tenantId = rt.restaurantId;
-
-  for (const d of DEFAULT_POTS) {
-    await db
-      .insert(potsTable)
-      .values({ id: `${tenantId}:${d.type}`, businessId: tenantId, type: d.type, name: d.name })
-      .onConflictDoNothing();
-  }
-  const dbPots = await listPotsDb(tenantId);
-  if (dbPots.length > 0) {
-    rt.pots.splice(
-      0,
-      rt.pots.length,
-      ...dbPots.map((p) => ({
-        id: p.id,
-        businessId: p.businessId,
-        type: p.type as PotType,
-        name: p.name,
-        status: "ACTIVE" as const,
-      })),
-    );
-    rt.potIds.splice(0, rt.potIds.length, ...rt.pots.map((p) => p.id));
-  }
-
-  const journals = await db
-    .select()
-    .from(ledgerJournals)
-    .where(eq(ledgerJournals.businessId, tenantId))
-    .orderBy(asc(ledgerJournals.createdAt));
-
-  const entries = await db
-    .select()
-    .from(ledgerEntries)
-    .where(eq(ledgerEntries.businessId, tenantId))
-    .orderBy(asc(ledgerEntries.createdAt));
-
+  const { journals, entries } = await withTenantDb(tenantId, async tx => {
+    const journals = await tx.select().from(ledgerJournals).where(eq(ledgerJournals.businessId, tenantId)).orderBy(asc(ledgerJournals.createdAt));
+    const entries = await tx.select().from(ledgerEntries).where(eq(ledgerEntries.businessId, tenantId)).orderBy(asc(ledgerEntries.createdAt));
+    return { journals, entries };
+  });
   const entriesByJournal = new Map<string, typeof entries>();
   for (const e of entries) {
     const arr = entriesByJournal.get(e.journalId) ?? [];
@@ -219,7 +207,7 @@ async function hydrateFromDb(rt: PotsRuntime): Promise<void> {
   for (const j of journals) {
     const jEntries = entriesByJournal.get(j.id) ?? [];
     if (jEntries.length === 0) continue;
-    rt.ledger.post(
+    (replayPosts.get(rt) ?? rt.ledger.post.bind(rt.ledger))(
       j.businessId,
       j.idempotencyKey,
       j.sourceId,
@@ -236,13 +224,24 @@ async function hydrateFromDb(rt: PotsRuntime): Promise<void> {
     );
   }
 
-  const docs = await listDocs<unknown>(tenantId, DOC_COLLECTION);
+}
+
+async function hydrateFromDb(rt: PotsRuntime): Promise<void> {
+  const tenantId = rt.restaurantId;
+
+  for (const d of DEFAULT_POTS) {
+    await withTenantDb(tenantId, tx => tx.insert(potsTable)
+      .values({ id: `${tenantId}:${d.type}`, businessId: tenantId, type: d.type, name: d.name })
+      .onConflictDoNothing());
+  }
+  await loadPotDefinitions(rt);
+
+  await syncLedger(rt);
+
+  const docs = await withTenantDb(tenantId, tx => tx.select().from(appDocuments).where(and(eq(appDocuments.restaurantId, tenantId), eq(appDocuments.collection, DOC_COLLECTION))));
   const byId = new Map(docs.map((d) => [d.id, reviveDates(d.data)]));
 
-  const savedRules = byId.get("rules") as AllocationRule[] | undefined;
-  if (Array.isArray(savedRules)) {
-    (rt.registry as unknown as { rules: AllocationRule[] }).rules.push(...savedRules);
-  }
+  
 
   const savedAllocation = byId.get("allocation") as AllocationSplit | undefined;
   if (savedAllocation && typeof savedAllocation === "object" && savedAllocation.bps) {
@@ -308,13 +307,7 @@ export async function saveAllocationSplit(
   bps: Record<string, number>,
   actorId: string,
 ): Promise<AllocationSplit> {
-  const next: AllocationSplit = {
-    bps,
-    version: rt.allocation.split.version + 1,
-    updatedAt: new Date().toISOString(),
-    updatedBy: actorId,
-  };
-  await putDoc(rt.restaurantId, DOC_COLLECTION, "allocation", next);
+  const next = await saveSplitDb(rt.restaurantId, bps, actorId);
   rt.allocation.split = next;
   return next;
 }
@@ -335,7 +328,12 @@ function getHydratingMap(): Map<string, Promise<PotsRuntime>> {
 export async function ensurePotsRuntime(restaurantId = DEMO_BUSINESS_ID): Promise<PotsRuntime> {
   const tenantId = restaurantId || DEMO_BUSINESS_ID;
   const existing = getRuntimeMap().get(tenantId);
-  if (existing) return existing;
+  if (existing && hydrated.has(existing)) {
+    await flushPotsPersistence(existing);
+    await syncLedger(existing);
+    await loadPotDefinitions(existing);
+    return existing;
+  }
 
   const hydrating = getHydratingMap();
   const inflight = hydrating.get(tenantId);
@@ -346,6 +344,7 @@ export async function ensurePotsRuntime(restaurantId = DEMO_BUSINESS_ID): Promis
       const rt = buildEmpty(tenantId);
       await hydrateFromDb(rt);
       attachPersistence(rt);
+      hydrated.add(rt);
       getRuntimeMap().set(tenantId, rt);
       return rt;
     } finally {
@@ -369,22 +368,25 @@ export function getPotsRuntime(restaurantId = DEMO_BUSINESS_ID): PotsRuntime {
   return rt;
 }
 
+async function loadPotDefinitions(rt: PotsRuntime): Promise<void> {
+  const rows = await listPotsDb(rt.restaurantId, true);
+  const active: Pot[] = [], archived: Pot[] = [];
+  for (const p of rows) {
+    const pot: Pot = { id: p.id, businessId: p.businessId, type: p.type as PotType, name: p.name, status: p.archivedAt ? "ARCHIVED" : "ACTIVE" };
+    (p.archivedAt ? archived : active).push(pot);
+  }
+  rt.pots.splice(0, rt.pots.length, ...active);
+  rt.potIds.splice(0, rt.potIds.length, ...active.map(p => p.id));
+  rt.archivedPots = archived;
+  const split = await getDoc<AllocationSplit>(rt.restaurantId, DOC_COLLECTION, "allocation");
+  rt.allocation.split = split ?? EMPTY_SPLIT;
+  const rules = await getDoc<AllocationRule[]>(rt.restaurantId, DOC_COLLECTION, "rules");
+  const registryRules = (rt.registry as unknown as { rules: AllocationRule[] }).rules;
+  registryRules.splice(0, registryRules.length, ...reviveDates(rules ?? []));
+}
+
 export async function refreshPotsList(restaurantId = DEMO_BUSINESS_ID): Promise<void> {
-  const tenantId = restaurantId || DEMO_BUSINESS_ID;
-  const rt = await ensurePotsRuntime(tenantId);
-  const dbPots = await listPotsDb(tenantId);
-  rt.pots.splice(
-    0,
-    rt.pots.length,
-    ...dbPots.map((p) => ({
-      id: p.id,
-      businessId: p.businessId,
-      type: p.type as PotType,
-      name: p.name,
-      status: "ACTIVE" as const,
-    })),
-  );
-  rt.potIds.splice(0, rt.potIds.length, ...rt.pots.map((p) => p.id));
+  await ensurePotsRuntime(restaurantId);
 }
 
 export function resetPotsRuntimeForTests(): void {

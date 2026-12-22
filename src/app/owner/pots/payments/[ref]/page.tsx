@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { getPotsRuntime } from "@/server/modules/pots/runtime";
+import { getOwnerPotsRuntime } from "@/server/modules/pots/owner-runtime";
 import { buildPaymentResult } from "@/server/modules/pots/reports";
 import { getLoyaltyRuntime } from "@/server/modules/financial-pots/loyalty-runtime";
 import { formatINR } from "@/server/modules/pots/money";
@@ -8,7 +8,7 @@ import { Back, Header, Section, statusCls } from "../../_components/ui";
 export const dynamic = "force-dynamic";
 
 export default async function PaymentResultPage({ params }: { params: Promise<{ ref: string }> }) {
-  const { ref } = await params; const v = buildPaymentResult(getPotsRuntime(), decodeURIComponent(ref)); if (!v) notFound();
+  const { ref } = await params; const v = buildPaymentResult((await getOwnerPotsRuntime()), decodeURIComponent(ref)); if (!v) notFound();
   const lr = getLoyaltyRuntime(); const link = lr.links.get(v.providerRef);
   const pts = link ? lr.ledger.ledger(link.businessId, link.customerId).filter((t) => t.type === "EARN" && t.sourceId === link.billId).reduce((a, t) => a + t.points, 0) : 0;
   return (
